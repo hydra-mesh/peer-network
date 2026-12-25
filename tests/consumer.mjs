@@ -1,7 +1,7 @@
 import {equal} from 'node:assert/strict'
 import {randomBytes, randomUUID} from 'node:crypto'
 import {execFileSync} from 'node:child_process'
-import {mkdtemp, mkdir, writeFile, rm} from 'node:fs/promises'
+import {mkdtemp, mkdir, readFile, writeFile, rm} from 'node:fs/promises'
 import {fileURLToPath, pathToFileURL} from 'node:url'
 import {join} from 'node:path'
 import {chromium} from 'playwright'
@@ -22,15 +22,11 @@ async function consumer(extension) {
   await writeFile(join(directory, 'package.json'), JSON.stringify({
     private: true, type: 'module', dependencies: {'@hydra-mesh/peer-network': dependency}
   }))
-  const optionsType = extension === 'ts' ? ': Parameters<typeof joinRoom>[0]' : ''
-  await writeFile(join(directory, `main.${extension}`), `
-import {joinRoom} from '@hydra-mesh/peer-network'
-export async function connect(options${optionsType}) {
-  const room = await joinRoom(options)
-  room.handleRequest('consumer', ({data}) => data)
-  return room
-}
-`.trimStart())
+  const readme = await readFile(join(repo, 'README.md'), 'utf8')
+  const example = readme.split('```js\n')[1].split('```')[0]
+  const source = extension === 'js' ? example :
+    example.replace('connect(options)', 'connect(options: Parameters<typeof joinRoom>[0])')
+  await writeFile(join(directory, `main.${extension}`), source)
   await writeFile(join(directory, 'index.html'), `<!doctype html><meta charset="utf-8"><title>Consumer</title>
 <script type="module">
 import {connect} from './main.${extension}'
@@ -64,8 +60,8 @@ try {
   for (const page of pages) await page.waitForFunction(() => window.room.peers.length === 1)
   equal(await pages[0].evaluate(() => {
     const {room} = window
-    return room.request('consumer', 'built package works', {target: room.peers[0].peerId})
-  }), 'built package works')
+    return room.request('echo', 'hello', {target: room.peers[0].peerId, timeoutMs: 2000})
+  }), 'hello')
   await Promise.all(pages.map(page => page.evaluate(() => window.room.leave())))
   console.log(`Fresh JS and TS Git consumers built and exchanged WebRTC RPC (Chromium ${browser.version()}).`)
 } finally {

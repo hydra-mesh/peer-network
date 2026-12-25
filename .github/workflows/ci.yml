@@ -1,8 +1,14 @@
 name: CI
 on:
   push:
+    branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      endurance:
+        description: Include recovery endurance and the 1 GiB transfer
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
@@ -15,6 +21,7 @@ jobs:
           node-version: '24'
           cache: npm
       - run: npm ci
+      - run: npm run typecheck
       - run: npm run lint
       - run: npm test
       - run: npm run demo:build
@@ -23,12 +30,14 @@ jobs:
       - run: npm run test:browser
         env:
           PEER_NETWORK_LOOPBACK_ICE: '1'
+          PEER_NETWORK_ENDURANCE: ${{ inputs.endurance && '1' || '0' }}
+          PEER_NETWORK_TEST_1GIB: ${{ inputs.endurance && '1' || '0' }}
       - run: node tests/consumer.mjs
   native:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-latest, windows-latest, macos-15-intel]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
