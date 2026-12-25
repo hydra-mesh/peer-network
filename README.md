@@ -75,7 +75,7 @@ relay.example.com {
 }
 ```
 
-Node.js peers can install `werift@0.29.4` separately and pass its `RTCPeerConnection` constructor as `rtcPolyfill`. In TypeScript, werift's DOM compatibility type may require an explicit `as unknown as typeof globalThis.RTCPeerConnection` cast. The same room ID, secret and relay settings work for browser and CLI participants. Linux Node.js has verified data interoperability. Native audio tracks and physical cross-OS/mobile combinations still need verification.
+Node.js peers can install `werift@0.29.4` separately and pass its `RTCPeerConnection` constructor as `rtcPolyfill`. In TypeScript, werift's DOM compatibility type may require an explicit `as unknown as typeof globalThis.RTCPeerConnection` cast. The same room ID, secret and relay settings work for browser and CLI participants. Linux and Windows Node.js runners have verified CLI-only and browser/CLI data interoperability. Native audio tracks and physical cross-OS/mobile combinations still need verification.
 
 Signalling relays can observe signalling traffic, timing and connection metadata. The shared invitation grants room admission. Keep it private and use separate application-level identity when participants require individually verifiable authorization. The app transmits message, file and audio content on WebRTC. Peers might stay connected when signalling goes down. New connections and some recoveries need reachable signalling, and restrictive NAT or firewalls can prevent a direct connection without TURN.
 
