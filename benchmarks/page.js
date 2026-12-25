@@ -1,4 +1,4 @@
-import {connectTrystero, connectPeerJs, connectRaw, connections, createRawPeer, createDescription, wireStats} from './transports.js'
+import {connectLibrary, connectTrystero, connectPeerJs, connectRaw, connections, createRawPeer, createDescription, wireStats} from './transports.js'
 
 const blockSize = 128 * 1024
 const sizesKiB = [4, 10, 16, 32, 40, 80]
@@ -274,7 +274,8 @@ window.bench = {
   createRawPeer, createDescription,
   setRemote: (index, reference) => connections[index].setRemoteDescription(reference),
   setup: async (method, cfg) => {
-    if (method === 'trystero') transport = await connectTrystero(cfg.room, cfg.relay, receive)
+    if (method === 'library') transport = await connectLibrary(cfg.room, cfg.relay, receive)
+    else if (method === 'trystero') transport = await connectTrystero(cfg.room, cfg.relay, receive)
     else if (method === 'peerjs') transport = await connectPeerJs(cfg.id, cfg.from, cfg.remote, cfg.port, receive)
     else transport = connectRaw(cfg, receive)
   },
@@ -286,6 +287,13 @@ window.bench = {
   measureEcho, bulk, measureMixed, audio: (target, seconds) => {
     const stop = audio(target)
     return delay(seconds * 1000).then(stop)
+  },
+  async file(sizeMiB, timeoutMs) {
+    const start = performance.now()
+    const size = sizeMiB * 1024 ** 2
+    await transport.file(size, AbortSignal.timeout(timeoutMs))
+    const elapsedMs = performance.now() - start
+    return {elapsedMs, actualBytes: size, usefulMiBps: sizeMiB * 1000 / elapsedMs}
   },
   pipeline
 }

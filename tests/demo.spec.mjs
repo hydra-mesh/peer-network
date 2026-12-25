@@ -1,0 +1,62 @@
+import {readFile} from 'node:fs/promises'
+import {fileURLToPath} from 'node:url'
+import {chromium, expect, test} from '@playwright/test'
+import {preview} from 'vite'
+import {startRelay} from './relay.mjs'
+
+test('built demo joins from a fragment, sends data and exports redacted results', async () => {
+  const {relay, url: relayUrl} = await startRelay()
+  const site = await preview({
+    configFile: fileURLToPath(new URL('../demo/vite.config.mjs', import.meta.url)),
+    preview: {host: '127.0.0.1', port: 0}
+  })
+  const browser = await chromium.launch({args: ['--disable-features=WebRtcHideLocalIpsWithMdns']})
+  try {
+    const {port} = site.httpServer.address()
+    const base = `http://127.0.0.1:${port}/`
+    const first = await browser.newContext({permissions: ['clipboard-read', 'clipboard-write']})
+    const second = await browser.newContext({viewport: {width: 390, height: 844}, isMobile: true, hasTouch: true})
+    const a = await first.newPage()
+    const b = await second.newPage()
+    await a.goto(base)
+    await a.getByText('Signalling settings').click()
+    await a.locator('#relay').fill(relayUrl)
+    await a.locator('#create').click()
+    await expect(a.locator('#room-state')).toHaveText('In room')
+    await a.locator('#invite').click()
+    await expect.poll(async () => await a.evaluate(() => navigator.clipboard.readText())).toContain('#room=')
+    const invitation = await a.evaluate(() => navigator.clipboard.readText())
+    expect(new URL(invitation).search).toBe('')
+    await b.goto(invitation)
+    expect(new URL(b.url()).hash).toBe('')
+    await b.locator('#join').click()
+    await expect(a.locator('#peers li')).toHaveCount(1, {timeout: 30_000})
+    await expect(b.locator('#peers li')).toHaveCount(1)
+    expect(await b.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+
+    await a.locator('#message').fill('hello from a separate browser context')
+    await a.locator('#send').click()
+    await expect(b.locator('#messages')).toContainText('hello from a separate browser context')
+    const data = Buffer.from('synthetic file payload')
+    await a.locator('#file').setInputFiles({name: 'sample.bin', mimeType: 'application/octet-stream', buffer: data})
+    await a.locator('#send-file').click()
+    await expect(b.locator('#receive-status')).toContainText('File verified')
+    const [download] = await Promise.all([b.waitForEvent('download'), b.locator('#save-file').click()])
+    expect(await readFile(await download.path())).toEqual(data)
+
+    await a.locator('#mixed-test').click()
+    await expect(a.locator('#bench-status')).toContainText('verified at', {timeout: 30_000})
+    const [exported] = await Promise.all([a.waitForEvent('download'), a.locator('#export').click()])
+    const report = await readFile(await exported.path(), 'utf8')
+    expect(JSON.parse(report)).toMatchObject({secureContext: true, signalling: 'custom-websocket'})
+    expect(report).not.toContain(relayUrl)
+    expect(report).not.toContain(await a.locator('#secret').inputValue())
+    expect(report).not.toContain('sample.bin')
+    await a.locator('#leave').click()
+    await expect(b.locator('#peers li')).toHaveCount(0, {timeout: 15_000})
+  } finally {
+    await browser.close()
+    await site.close()
+    await relay.close()
+  }
+})

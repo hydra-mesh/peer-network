@@ -14,6 +14,8 @@ test('validates topic, JSON limits and binary view bounds', () => {
   throws(() => assertTopic('invalid topic'), {code: 'invalid'})
   throws(() => expectSize({x: Infinity}), {code: 'invalid'})
   throws(() => expectSize(new Uint8Array(8), 7), {code: 'invalid'})
+  throws(() => expectSize(new DataView(new ArrayBuffer(8))), {code: 'invalid'})
+  throws(() => expectSize(new Blob(['test'])), {code: 'invalid'})
   equal(expectSize(new Uint8Array(new ArrayBuffer(16), 5, 3), 3), 3)
   equal(expectSize('é'), 4)
 })

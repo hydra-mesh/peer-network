@@ -12,7 +12,7 @@ Use Node.js 22 or newer and Git to install and build the package. The package ex
 npm install github:hydra-mesh/peer-network
 ```
 
-For reproducible installs, append `#` followed by a full Git commit SHA to the GitHub dependency in your package manifest. Commit your dependency lockfile as well. Distribution is through GitHub. The package has no npm registry release. The repository has no library license grant yet. Contact the repository owner before redistribution or incorporating the source into another project.
+For reproducible installs, pin a tested Git commit. For example, run `npm install github:hydra-mesh/peer-network#e185468`. Commit your dependency lockfile as well. Distribution is through GitHub. The package has no npm registry release. The repository has no library license grant yet. Contact the repository owner before redistribution or incorporating the source into another project.
 
 ## Join a room
 
@@ -80,10 +80,10 @@ npm ci
 npm test
 npm run lint
 npx playwright install --with-deps chromium firefox webkit
+npm run demo:build
 npm run test:browser
 npm run test:native
 npm run demo:dev
-npm run demo:build
 ```
 
 The [implementation notes](docs/IMPLEMENTATION-NOTES.md) describe protocol behaviour and the verification matrix. The [benchmark report](docs/BENCHMARK-REPORT.md) contains comparative results and reproduction commands. To test on physical devices, open the Pages demo, follow its multi-device checklist and export the redacted results.

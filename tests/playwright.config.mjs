@@ -5,5 +5,5 @@ export default defineConfig({
   testMatch: '**/*.spec.mjs',
   timeout: 90_000,
   workers: 1,
-  reporter: 'list',
+  reporter: process.env.GITHUB_ACTIONS ? [['list'], ['github']] : 'list',
 });

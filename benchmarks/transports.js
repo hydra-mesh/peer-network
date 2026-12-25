@@ -1,5 +1,6 @@
 import {joinRoom} from '@trystero-p2p/ws-relay'
 import {Peer} from 'peerjs'
+import {joinRoom as joinLibrary} from '../dist/index.js'
 
 export const connections = []
 const wireChannels = []
@@ -34,6 +35,38 @@ export async function connectTrystero(roomId, relay, receive) {
     peers: () => Object.keys(room.getPeers()),
     self: async () => (await room.getSelf()).peerId,
     send: (data, target) => action.send(data, target ? {target} : {}),
+    close: () => room.leave()
+  }
+}
+
+export async function connectLibrary(roomId, relay, receive) {
+  const room = await joinLibrary({
+    roomId, secret: 'benchmark-only-public-test-data-0001', iceServers: [], signallingUrls: [relay]
+  })
+  room.onMessage(({data, peerId}) => receive(data, peerId))
+  room.onTransfer(({size}) => {
+    let written = 0
+    return {
+      write(bytes, offset) {
+        if (offset !== written || !bytes.every((byte, index) => byte === ((offset + index) * 31 & 255))) {
+          throw new Error('Verified file bytes did not match the test pattern')
+        }
+        written += bytes.length
+      },
+      close() {
+        if (written !== size) throw new Error('Verified file length did not match')
+      }
+    }
+  })
+  return {
+    ready: expected => room.peers.filter(peer => peer.state === 'connected').length === expected,
+    peers: () => room.peers.map(peer => peer.peerId),
+    self: () => room.peerId,
+    send: (data, target) => room.send('benchmark', data, {target}),
+    file: (size, signal) => room.sendFile({
+      name: 'synthetic.bin', size,
+      read: (offset, length) => Uint8Array.from({length}, (_, index) => (offset + index) * 31 & 255)
+    }, {target: room.peers[0].peerId, signal}),
     close: () => room.leave()
   }
 }

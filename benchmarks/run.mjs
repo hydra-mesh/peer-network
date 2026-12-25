@@ -20,6 +20,7 @@ const root = fileURLToPath(new URL('.', import.meta.url))
 const passwordRoute = 'peer-network-transport-bench'
 const methods = {
   trystero: {},
+  library: {},
   peerjs: {},
   'raw-64k': {chunk: 65536},
   'raw-16k': {chunk: 16384},
@@ -81,7 +82,7 @@ const peerServer = spawn(process.execPath, ['-e', `require('peer').PeerServer(${
   cwd: root, stdio: ['ignore', 'pipe', 'inherit']
 })
 await bounded(once(peerServer.stdout, 'data'), 'PeerJS server startup', 10000)
-const server = await createServer({root, configFile: false, server: {host: '127.0.0.1', port: 0}})
+const server = await createServer({root, configFile: false, optimizeDeps: {include: ['@trystero-p2p/ws-relay', 'peerjs', '@trystero-p2p/nostr', '@noble/hashes/sha2.js', '@noble/hashes/utils.js']}, server: {host: '127.0.0.1', port: 0, hmr: false, fs: {allow: [fileURLToPath(new URL('../', import.meta.url))]}}})
 await server.listen()
 const url = `${server.resolvedUrls.local[0]}`
 const browsers = []
@@ -112,7 +113,7 @@ function waitReady(page, expected = 1) {
 
 async function setupPair(left, right, method, id) {
   const t0 = performance.now()
-  if (method === 'trystero') {
+  if (method === 'trystero' || method === 'library') {
     const cfg = {room: id, relay: `ws://127.0.0.1:${relayPort}`}
     await Promise.all([setup(left, method, cfg), setup(right, method, cfg)])
   } else if (method === 'peerjs') {
@@ -140,12 +141,24 @@ async function evaluatePair(method, round) {
   const right = await newPeer(browsers[1])
   try {
     const connectedMs = await setupPair(left, right, method, randomUUID())
+    const counters = await Promise.all([left, right].map(page => page.context().newCDPSession(page)))
+    await Promise.all(counters.map(session => session.send('Performance.enable')))
+    const perf = async () => Promise.all(counters.map(async session => {
+      const {metrics} = await session.send('Performance.getMetrics')
+      return Object.fromEntries(metrics.filter(metric => ['JSHeapUsedSize', 'TaskDuration'].includes(metric.name))
+        .map(metric => [metric.name, metric.value]))
+    }))
+    const before = await perf()
     await Promise.all([left, right].map(page => page.evaluate(() => window.bench.stats())))
     const echo = await bounded(left.evaluate(n => window.bench.measureEcho(n), sampleCount), 'echo')
     const bytes = await bounded(left.evaluate(([n, deadline]) => window.bench.bulk(n, undefined, deadline), [sizeMiB, watchMs - 2000]), 'bulk')
     const mixed = await bounded(left.evaluate(([n, deadline]) => window.bench.measureMixed(n, undefined, deadline), [sizeMiB, watchMs - 2000]), 'mixed')
     const [sender, receiver] = await Promise.all([left, right].map(page => page.evaluate(() => window.bench.stats())))
-    return {method, round, connectedMs, echo, bulk: bytes, mixed, sender, receiver}
+    const after = await perf()
+    const verifiedFile = method === 'library'
+      ? await bounded(left.evaluate(([n, deadline]) => window.bench.file(n, deadline), [sizeMiB, watchMs - 2000]), 'verified file')
+      : null
+    return {method, round, connectedMs, echo, bulk: bytes, mixed, sender, receiver, before, after, verifiedFile}
   } finally {
     await Promise.all([left, right].map(async page => {
       await Promise.allSettled([bounded(page.evaluate(() => window.bench.close()), 'close', 2000)])

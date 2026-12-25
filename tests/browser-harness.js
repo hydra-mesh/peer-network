@@ -1,6 +1,10 @@
 import {joinRoom} from '@hydra-mesh/peer-network';
 
 const channels = new Set();
+const hostMdns = /(\s)[^\s]+\.local( \d+ typ host\b)/g;
+const localAddress = address => window.peerNetworkTestLoopbackIce
+  ? address.replace(hostMdns, (_, space, rest) => `${space}127.0.0.1${rest}`)
+  : address;
 
 class ObservedRTC extends RTCPeerConnection {
   constructor(config) {
@@ -12,6 +16,18 @@ class ObservedRTC extends RTCPeerConnection {
     const channel = super.createDataChannel(...args);
     this.observe(channel);
     return channel;
+  }
+
+  setRemoteDescription(description) {
+    return super.setRemoteDescription(description?.sdp
+      ? {...description, sdp: localAddress(description.sdp)}
+      : description);
+  }
+
+  addIceCandidate(candidate) {
+    return super.addIceCandidate(candidate?.candidate
+      ? {...candidate, candidate: localAddress(candidate.candidate)}
+      : candidate);
   }
 
   observe(channel) {

@@ -45,6 +45,9 @@ async function open(engine = 'chromium') {
   const page = await browser.newPage();
   page.on('pageerror', error => fixture.errors.push(`${engine}: ${error.message}`));
   if (engine === 'webkit') await page.context().grantPermissions(['microphone']);
+  if (process.env.PEER_NETWORK_LOOPBACK_ICE === '1') {
+    await page.addInitScript(() => { window.peerNetworkTestLoopbackIce = true; });
+  }
   await page.goto(fixture.url);
   await page.waitForFunction(() => window.networkTest && window.isSecureContext);
   return {browser, page, version: browser.version()};
@@ -59,7 +62,8 @@ const poll = action => expect.poll(action, {timeout: 25_000, intervals: [75, 150
 const connect = async (participants, credentials) => {
   const start = performance.now();
   const ids = await Promise.all(participants.map(participant => join(participant, credentials)));
-  await poll(() => peersOf(participants[0]).then(peers => peers.length)).toBe(participants.length - 1);
+  await poll(async () => (await Promise.all(participants.map(peersOf))).some(peers => peers.length > 0))
+    .toBe(true);
   const firstMs = performance.now() - start;
   await poll(() => Promise.all(participants.map(peersOf))).toEqual(
     ids.map(id => ids.filter(peer => peer !== id).sort()),
@@ -232,3 +236,17 @@ test('loss during an RPC and a partial transfer recovers with a fresh link', asy
     .toEqual([expect.objectContaining({name: 'retry.bin', size: 640 * 1024})]);
   expect(fixture.errors).toEqual([]);
 });
+
+test('optional 1 GiB transfer verifies a deterministic source and sink', async () => {
+  test.skip(process.env.PEER_NETWORK_TEST_1GIB !== '1', 'Run with PEER_NETWORK_TEST_1GIB=1')
+  test.setTimeout(240_000)
+  const [a, b] = await Promise.all([open(), open()])
+  const {ids: [, target]} = await connect([a, b])
+  const size = 1024 ** 3
+  const started = performance.now()
+  await a.page.evaluate(({target, size}) => window.networkTest.sendFile(target, size), {target, size})
+  const elapsedMs = performance.now() - started
+  expect(await b.page.evaluate(() => window.networkTest.received))
+    .toEqual([expect.objectContaining({size, name: 'synthetic.bin'})])
+  console.log(`1 GiB verified in ${(elapsedMs / 1000).toFixed(2)}s, ${(1024 * 1000 / elapsedMs).toFixed(2)} MiB/s`)
+})

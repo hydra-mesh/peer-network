@@ -24,6 +24,9 @@ export function asBytes(payload: unknown): Uint8Array | undefined {
 export function messageSize(payload: Payload): number {
   const bytes = asBytes(payload)
   if (bytes) return bytes.byteLength
+  if (ArrayBuffer.isView(payload) || (typeof Blob !== 'undefined' && payload instanceof Blob)) {
+    throw new NetworkError('invalid', 'Expected Uint8Array or ArrayBuffer for binary payload')
+  }
   try {
     const json = JSON.stringify(payload, (_, value: unknown) => {
       if (typeof value === 'undefined' || typeof value === 'function' ||

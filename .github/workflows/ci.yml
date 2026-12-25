@@ -21,6 +21,8 @@ jobs:
       - run: npx tsc -p demo/tsconfig.json
       - run: npx playwright install --with-deps chromium firefox webkit
       - run: npm run test:browser
+        env:
+          PEER_NETWORK_LOOPBACK_ICE: '1'
       - run: node tests/consumer.mjs
   native:
     strategy:
