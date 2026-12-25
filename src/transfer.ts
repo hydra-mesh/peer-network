@@ -1,6 +1,7 @@
 import {sha256} from '@noble/hashes/sha2.js'
 import {bytesToHex} from '@noble/hashes/utils.js'
 import type {RequestAction} from '@trystero-p2p/ws-relay'
+import {assertCallback, assertSource} from './validation.js'
 import {
   asBytes, assertActive, bounded, chunkBytes, integerIn, isRecord, maxFileBytes, maxProbeBytes
 } from './protocol.js'
@@ -39,6 +40,7 @@ export class Transfers {
 
   onTransfer(accept: OfferHandler): Unsubscribe {
     assertActive(this.signal)
+    assertCallback(accept)
     if (this.accept) throw new NetworkError('busy', 'A transfer receiver already exists')
     this.accept = accept
     return () => {
@@ -83,6 +85,11 @@ export class Transfers {
       try {
         const sink = probe ? {write() {}, close() {}} : await this.accept?.({peerId: peer, id, name, size})
         if (!sink) throw new NetworkError('rejected', 'Transfer declined')
+        if (typeof sink.write !== 'function' || typeof sink.close !== 'function' ||
+          (sink.abort !== undefined && typeof sink.abort !== 'function')) {
+          this.abortSink(sink, new NetworkError('invalid', 'Invalid transfer sink'))
+          throw new NetworkError('rejected', 'Receiver cannot accept the transfer')
+        }
         if (this.incoming.get(peer) !== transfer) {
           await sink.abort?.(new NetworkError('transfer-interrupted', 'Transfer expired'))
           throw new NetworkError('timeout', 'Transfer expired')
@@ -165,10 +172,8 @@ export class Transfers {
 
   async send(source: FileSource, options: TransferOptions, probe = false): Promise<void> {
     const {target, onProgress} = options
+    assertSource(source, probe ? maxProbeBytes : maxFileBytes)
     const {name, size} = source
-    if (typeof name !== 'string' || name.length > 256 || !integerIn(size, 0, probe ? maxProbeBytes : maxFileBytes)) {
-      throw new NetworkError('invalid', 'Invalid transfer size or name')
-    }
     if (this.outgoing.has(target) || this.outgoing.size >= maxTransfers) {
       throw new NetworkError('busy', 'Sender is busy')
     }
@@ -179,10 +184,18 @@ export class Transfers {
     const command = (metadata: Record<string, Json>, data: Payload = null) =>
       this.action.request(data, {target, timeoutMs: idleMs, signal: lifetime, metadata: {...metadata, id}})
 
+    // Bound async progress handlers just like source reads.
+    const report = (bytes: number) => {
+      const result = onProgress?.(bytes, size)
+      if (result !== undefined) {
+        return bounded(Promise.resolve(result), AbortSignal.any([lifetime, AbortSignal.timeout(idleMs)]))
+      }
+    }
+
     this.outgoing.set(target, sender)
     try {
       if (await command({op: 'begin', name, size, probe}) !== 0) throw new Error('Invalid begin acknowledgement')
-      onProgress?.(0, size)
+      if (onProgress) await report(0)
       const hash = sha256.create()
       for (let offset = 0; offset < size;) {
         const length = Math.min(chunkBytes, size - offset)
@@ -193,7 +206,7 @@ export class Transfers {
         hash.update(chunk)
         if (await command({op: 'chunk', offset}, chunk) !== offset + length) throw new Error('Invalid chunk acknowledgement')
         offset += length
-        onProgress?.(offset, size)
+        if (onProgress) await report(offset)
       }
       if (await command({op: 'end'}, bytesToHex(hash.digest())) !== size) throw new Error('Invalid end acknowledgement')
     } catch {

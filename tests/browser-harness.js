@@ -19,6 +19,9 @@ class ObservedRTC extends RTCPeerConnection {
   }
 
   setRemoteDescription(description) {
+    if (!this.remoteDescription && window.initialCandidates) {
+      window.initialCandidates.push(/^a=candidate:.* typ host\b/m.test(description.sdp));
+    }
     return super.setRemoteDescription(description?.sdp
       ? {...description, sdp: localAddress(description.sdp)}
       : description);
@@ -119,6 +122,18 @@ const harness = window.networkTest = {
 
   peers() {
     return this.room.peers.filter(peer => peer.state === 'connected').map(peer => peer.peerId).sort();
+  },
+
+  /** Read the browser's cumulative RTP counters for the active audio receiver. */
+  async inboundAudio() {
+    for (const pc of channels.values()) {
+      for (const entry of (await pc.getStats()).values()) {
+        if (entry.type === 'inbound-rtp' && entry.kind === 'audio') {
+          return {received: entry.packetsReceived, lost: entry.packetsLost};
+        }
+      }
+    }
+    return {received: 0, lost: 0};
   },
 
   dropConnections() {

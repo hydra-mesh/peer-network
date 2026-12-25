@@ -5,6 +5,10 @@ on:
   pull_request:
   workflow_dispatch:
     inputs:
+      stress:
+        description: Include generated inputs, bursts, packet loss and RPC expiry
+        type: boolean
+        default: false
       endurance:
         description: Include recovery endurance and the 1 GiB transfer
         type: boolean
@@ -13,6 +17,8 @@ permissions:
   contents: read
 jobs:
   browser:
+    env:
+      PEER_NETWORK_STRESS: ${{ inputs.stress && '1' || '0' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

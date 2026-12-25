@@ -4,6 +4,7 @@ import {
   asBytes, assertActive, assertTopic, bounded, expectSize, integerIn,
   isRecord, isTopic, maxMessageBytes, maxProbeBytes, receivedPayload
 } from './protocol.js'
+import {assertCallback, assertOptions, assertPeerId, signallingEndpoints} from './validation.js'
 import {Transfers} from './transfer.js'
 import {
   NetworkError, type AudioFrame, type FileSource, type JoinOptions, type Json,
@@ -70,13 +71,16 @@ class Listeners<T> {
   constructor(private readonly onError: (error: unknown) => void) {}
 
   subscribe(listener: (value: T) => void): Unsubscribe {
+    assertCallback(listener)
     if (this.closed) return () => {}
     this.listeners.add(listener)
     return () => this.listeners.delete(listener)
   }
 
   emit(value: T) {
-    for (const listener of this.listeners) {
+    // A listener that resubscribes must wait for the next event.
+    for (const listener of [...this.listeners]) {
+      if (!this.listeners.has(listener)) continue
       try {
         void Promise.resolve(listener(value)).catch(this.onError)
       } catch (error) {
@@ -260,6 +264,7 @@ class WebRtcRoom implements Room {
 
   handleRequest(topic: string, handler: (request: Request) => Payload | Promise<Payload>): Unsubscribe {
     assertTopic(topic)
+    assertCallback(handler)
     if (this.lifetime.signal.aborted) throw new NetworkError('closed', 'Room is closed')
     if (this.requests.has(topic) || this.requests.size >= 128) {
       throw new NetworkError('busy', 'Request handler already registered or handler limit reached')
@@ -276,8 +281,13 @@ class WebRtcRoom implements Room {
   }
 
   private target(target?: SendOptions['target']): string | string[] {
+    if (this.lifetime.signal.aborted) throw new NetworkError('closed', 'Room is closed')
+    if (target !== undefined && typeof target !== 'string' && !Array.isArray(target)) {
+      throw new NetworkError('invalid', 'Expected a peer ID or array of peer IDs')
+    }
     const connected = () => this.peers.filter(peer => peer.state === 'connected').map(peer => peer.peerId)
     const ids = typeof target === 'string' ? [target] : [...new Set(target ?? connected())]
+    ids.forEach(assertPeerId)
     for (const id of ids) {
       if (this.observed.get(id)?.peer.state !== 'connected') {
         throw new NetworkError('disconnected', 'A target peer is not connected')
@@ -302,10 +312,11 @@ class WebRtcRoom implements Room {
 
   async send(topic: string, data: Payload, options: SendOptions = {}): Promise<void> {
     assertTopic(topic)
-    const signal = this.signal(options.signal)
+    assertOptions(options)
     const target = this.target(options.target)
     const size = expectSize(data)
     await this.queue(size, async () => {
+      const signal = this.signal(options.signal)
       assertActive(signal)
       try {
         await this.messagesAction.send(data, {target, signal, metadata: {topic}})
@@ -317,13 +328,14 @@ class WebRtcRoom implements Room {
 
   async request<T extends Payload = Payload>(topic: string, data: Payload, options: RequestOptions): Promise<T> {
     assertTopic(topic)
-    const timeoutMs = options.timeoutMs ?? defaultDeadline
+    assertOptions(options)
+    const {timeoutMs = defaultDeadline} = options
     if (!integerIn(timeoutMs, 1, 60_000)) throw new NetworkError('invalid', 'Invalid request deadline')
-    const signal = this.signal(options.signal, timeoutMs)
     const target = options.target
-    if (typeof target !== 'string' || !target) throw new NetworkError('invalid', 'Expected one request target')
+    assertPeerId(target)
     this.target(target)
     return this.queue(expectSize(data), async () => {
+      const signal = this.signal(options.signal, timeoutMs)
       assertActive(signal)
       try {
         const response = await this.rpc.request(data, {target, signal, timeoutMs, metadata: {topic}})
@@ -340,18 +352,22 @@ class WebRtcRoom implements Room {
 
   async sendFile(source: FileSource, options: TransferOptions): Promise<void> {
     if (this.lifetime.signal.aborted) throw new NetworkError('closed', 'Room is closed')
+    assertOptions(options)
+    assertPeerId(options.target)
     this.target(options.target)
     await this.transfers.send(source, options)
   }
 
   async sendAudioFrame(frame: AudioFrame, options: SendOptions = {}): Promise<void> {
+    assertOptions(options)
+    if (!isRecord(frame)) throw new NetworkError('invalid', 'Expected a PCM16 frame')
     const {data, timestamp, sampleRate, channels} = frame
     if (!(data instanceof Uint8Array) || !validFrame(data, timestamp, sampleRate, channels)) {
       throw new NetworkError('invalid', 'Invalid PCM16 audio frame')
     }
-    const signal = this.signal(options.signal, 1000)
     const target = this.target(options.target)
     await this.queue(data.byteLength, async () => {
+      const signal = this.signal(options.signal, 1000)
       assertActive(signal)
       try {
         await this.audio.send(data, {target, signal, metadata: {timestamp, sampleRate, channels}})
@@ -366,7 +382,8 @@ class WebRtcRoom implements Room {
   ): Promise<Unsubscribe> {
     if (this.lifetime.signal.aborted) throw new NetworkError('closed', 'Room is closed')
     if (typeof MediaStream === 'undefined') throw new NetworkError('unsupported', 'MediaStream is unavailable')
-    if (track.kind !== 'audio' || track.readyState !== 'live') throw new NetworkError('invalid', 'Expected a live audio track')
+    assertOptions(options)
+    if (!track || track.kind !== 'audio' || track.readyState !== 'live') throw new NetworkError('invalid', 'Expected a live audio track')
     if (options.metadata !== undefined) expectSize(options.metadata, 4096)
     const target = this.target(options.target)
     const recipients = typeof target === 'string' ? [target] : target
@@ -375,7 +392,12 @@ class WebRtcRoom implements Room {
     if (sessions.some(({tracks}) => tracks.has(track))) {
       throw new NetworkError('busy', 'Track is already shared with a target peer')
     }
-    const stream = new MediaStream([track])
+    let stream: MediaStream
+    try {
+      stream = new MediaStream([track])
+    } catch {
+      throw new NetworkError('invalid', 'Expected an audio MediaStreamTrack')
+    }
     for (const {tracks} of sessions) tracks.add(track)
     let removed = false
     const remove = () => {
@@ -395,6 +417,7 @@ class WebRtcRoom implements Room {
   }
 
   async ping(peerId: string): Promise<number> {
+    assertPeerId(peerId)
     const signal = this.signal()
     this.target(peerId)
     return this.queue(0, async () => {
@@ -407,6 +430,7 @@ class WebRtcRoom implements Room {
   }
 
   async stats(peerId: string): Promise<NetworkStats> {
+    assertPeerId(peerId)
     const peer = this.observed.get(peerId)?.peer
     const snapshot: NetworkStats = {
       route: 'unknown', rttMs: null, state: peer?.state ?? 'left', queuedBytes: this.bytesQueued
@@ -432,7 +456,9 @@ class WebRtcRoom implements Room {
   }
 
   async probe(peerId: string, options: ProbeOptions = {}): Promise<ProbeResult> {
-    const size = options.bytes ?? 1024 * 1024
+    assertPeerId(peerId)
+    assertOptions(options)
+    const {bytes: size = 1024 * 1024} = options
     if (!integerIn(size, 1, maxProbeBytes)) throw new NetworkError('invalid', 'Invalid probe size')
     if (this.monitors.has(peerId) || this.monitors.size >= 2) throw new NetworkError('busy', 'Probe limit reached')
     const signal = this.signal(options.signal, 60_000)
@@ -484,19 +510,17 @@ class WebRtcRoom implements Room {
 
 /** Open a local endpoint, optionally waiting for an authenticated peer. */
 export async function joinRoom(options: JoinOptions): Promise<Room> {
-  const {roomId, secret, signallingUrls, iceServers, rtcPolyfill, waitForPeerMs = 0} = options
+  assertOptions(options)
+  const {roomId, secret, iceServers, rtcPolyfill, waitForPeerMs = 0} = options
   if (typeof roomId !== 'string' || roomId.trim().length === 0 || roomId.length > 256 ||
     typeof secret !== 'string' || !/^[A-Za-z0-9_-]{32,128}$/.test(secret) ||
     !integerIn(waitForPeerMs, 0, 120_000)) {
     throw new NetworkError('invalid', 'Expected a room ID and a 32–128 character base64url invitation secret')
   }
+  const urls = signallingEndpoints(options)
   if ((!rtcPolyfill && typeof RTCPeerConnection === 'undefined') ||
     typeof WebSocket === 'undefined' || !globalThis.crypto?.subtle) {
     throw new NetworkError('unsupported', 'WebRTC, WebSocket and Web Crypto are required in a secure context')
-  }
-  const urls = signallingUrls && [...new Set(signallingUrls)]
-  if (urls && (!urls.length || urls.length > 8 || urls.some(url => !/^wss?:\/\//i.test(url)))) {
-    throw new NetworkError('invalid', 'Provide one to eight WebSocket signalling URLs')
   }
   if (activeRooms.has(roomId)) throw new NetworkError('busy', 'This runtime already has an open endpoint in the room')
   const signal = AbortSignal.any([AbortSignal.timeout(waitForPeerMs || defaultDeadline), ...(options.signal ? [options.signal] : [])])
@@ -509,6 +533,9 @@ export async function joinRoom(options: JoinOptions): Promise<Room> {
     const config = {
       appId, password: secret, identity: 'none' as const, rtcPolyfill,
       maxReceiveBytes: 2 * 1024 ** 2,
+      // Host-only discovery has no STUN/TURN fallback if a later candidate is missed.
+      // Include host candidates in the initial offer and answer for these rooms.
+      trickleIce: iceServers?.length !== 0,
       rtcConfig: {iceServers}
     }
     transport = urls

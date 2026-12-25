@@ -22,13 +22,17 @@ export function asBytes(payload: unknown): Uint8Array | undefined {
 }
 
 export function messageSize(payload: Payload): number {
-  const bytes = asBytes(payload)
-  if (bytes) return bytes.byteLength
-  if (ArrayBuffer.isView(payload) || (typeof Blob !== 'undefined' && payload instanceof Blob)) {
-    throw new NetworkError('invalid', 'Expected Uint8Array or ArrayBuffer for binary payload')
-  }
   try {
+    const bytes = asBytes(payload)
+    if (bytes) {
+      // A detached view reports zero bytes, just like a valid empty payload.
+      if (!bytes.byteLength) bytes.values()
+      return bytes.byteLength
+    }
     const json = JSON.stringify(payload, (_, value: unknown) => {
+      if (isRecord(value) && Object.prototype.toString.call(value) !== '[object Object]') {
+        throw new TypeError('Expected a JSON object')
+      }
       if (typeof value === 'undefined' || typeof value === 'function' ||
         typeof value === 'symbol' || (typeof value === 'number' && !Number.isFinite(value))) {
         throw new TypeError('Expected JSON')
@@ -42,6 +46,10 @@ export function messageSize(payload: Payload): number {
 }
 
 export function expectSize(payload: Payload, max = maxMessageBytes): number {
+  // The UTF-8 representation cannot be shorter than the UTF-16 code unit count.
+  if (typeof payload === 'string' && payload.length > max) {
+    throw new NetworkError('invalid', 'Payload exceeds the size limit')
+  }
   const size = messageSize(payload)
   if (size > max) throw new NetworkError('invalid', 'Payload exceeds the size limit')
   return size

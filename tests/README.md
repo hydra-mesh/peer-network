@@ -1,5 +1,7 @@
 # Reproducing room recovery
 
+See [stress and fault injection](STRESS.md) for generated inputs, saturation and loss tests.
+
 ## What counts as recovery
 
 Start from the [public contract](../README.md#join-a-room). Discovery is best effort. A peer can remain listed while ICE detects loss. A transient `reconnecting` can clear on the same connection. After `left`, wait for a connected peer and use its current ID. A recent returning ID can produce `reconnected` even though its connection is new. Await `leave()` before opening another endpoint in the same runtime.
@@ -49,7 +51,7 @@ To reproduce the baseline in a separate worktree, copy the new browser spec and 
 
 ```sh
 git worktree add --detach ../recovery-base 1be9574
-cp tests/browser.spec.mjs tests/browser-harness.js ../recovery-base/tests/
+cp tests/browser.spec.mjs tests/browser-fixture.mjs tests/browser-harness.js ../recovery-base/tests/
 (cd ../recovery-base && npm ci && PEER_NETWORK_ENDURANCE=1 PEER_NETWORK_LOOPBACK_ICE=1 npm run test:browser -- -g endurance)
 ```
 
@@ -57,7 +59,7 @@ The baseline should exit nonzero at the blocked count assertion. The fixed build
 
 ## Physical devices — untested
 
-No second physical device, microphone pair or real Safari was available. Use the [HTTPS demo](https://hydra-mesh.github.io/peer-network/) after deployment or serve this PR's `demo/dist` over trusted HTTPS. Keep both pages in the foreground.
+No second physical device, microphone pair or real Safari was available. Use the [HTTPS demo](https://hydra-mesh.github.io/peer-network/) after deployment or serve the built `demo/dist` over trusted HTTPS. Keep both pages in the foreground.
 
 1. On A select **Create room** and **Copy invitation**. Open it privately on B and select **Join room**. Exchange numbered messages and use **Ping** (an RPC) both ways.
 2. Share a test tone and start a synthetic file up to 32 MiB. Disable B's Wi-Fi and cellular data during progress. Note both peer lists, sound and transfer status. Wait for confirmed departure. No partial file should become available to save. A short outage may recover before departure.

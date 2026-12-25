@@ -56,9 +56,17 @@ const secret = Array.from(crypto.getRandomValues(new Uint8Array(24)),
 - **Measurements.** `ping` returns application RTT in milliseconds. `stats` exposes the selected route and ICE RTT where the runtime reports them. `probe` is an explicit, cancellable goodput test capped at 16 MiB. Queued bytes are the application's local reservations.
 - **Recovery.** Trystero attempts to rediscover peers after a dropped connection. Watch for `left` and then `reconnected` or `joined`. A surviving endpoint may reconnect with the same peer ID. A reload or runtime restart may change identity. Application state, file offsets and pending RPC execution require caller handling. `leave()` releases the room and its subscriptions.
 
+## Failure handling
+
+Catch `NetworkError` and branch on `code`. Invalid arguments such as `target: null`, detached buffers and non-function handlers fail with `invalid`. To broadcast, omit the target. Use binary payloads at the top level and plain JSON inside objects. A listener that throws or rejects reports `rejected` through `onError`. A subscription added inside a callback starts with the next event.
+
+When the outgoing queue is full, `busy` means the operation was refused locally. Wait for in-flight work to finish before retrying. A remote handler failure can return `rejected`. A caller deadline limits waiting and leaves execution uncertain. Handlers should observe their own `signal` and use bounded I/O. All 16 handler slots can remain occupied for up to 60 seconds after execution starts.
+
+A file reader must return exactly the requested number of bytes. Progress callbacks run after acknowledgement. If they return a promise, the sender waits for it within the transfer deadline. A throw or rejection interrupts the transfer with `transfer-interrupted`. Keep callbacks short and release caller-owned resources on failure.
+
 ## Signalling and Node.js
 
-For a relay you control, use Trystero's WebSocket relay server. In a checkout, run `npm ci` and `npm run relay` to start it on `127.0.0.1:3002`. Set `RELAY_HOST` and `RELAY_PORT` when deploying behind your HTTPS WebSocket reverse proxy. Pass the same `signallingUrls: ['wss://relay.example.com/']` on all peers. For local tests on localhost, use `ws://127.0.0.1:3002`. Trystero defaults to Google's public STUN endpoints and Cloudflare STUN unless you supply `iceServers`. Set `iceServers: []` for host candidates only. TURN is opt-in via `iceServers`. For example, with the local relay running on port 3002 and your domain pointing at the server, Caddy can terminate TLS and forward the WebSocket upgrade:
+For a relay you control, use Trystero's WebSocket relay server. In a checkout, run `npm ci` and `npm run relay` to start it on `127.0.0.1:3002`. Set `RELAY_HOST` and `RELAY_PORT` when deploying behind your HTTPS WebSocket reverse proxy. Pass the same `signallingUrls: ['wss://relay.example.com/']` on all peers. For local tests on localhost, use `ws://127.0.0.1:3002`. Trystero defaults to Google's public STUN endpoints and Cloudflare STUN unless you supply `iceServers`. Set `iceServers: []` for host candidates only. In this mode the room waits for local candidates to include in its initial offer and answer. This can add setup time. With default or nonempty ICE servers, candidates can still arrive separately. TURN is opt-in via `iceServers`. For example, with the local relay running on port 3002 and your domain pointing at the server, Caddy can terminate TLS and forward the WebSocket upgrade:
 
 ```caddyfile
 relay.example.com {
@@ -85,4 +93,4 @@ node tests/consumer.mjs
 npm run demo:dev
 ```
 
-See the [recovery tests and two-device checklist](tests/README.md) for reproduction commands and outcomes. The [implementation notes](docs/IMPLEMENTATION-NOTES.md) describe protocol behaviour and the verification matrix. The [benchmark report](docs/BENCHMARK-REPORT.md) contains comparative results and reproduction commands. To test on physical devices, open the Pages demo, follow its multi-device checklist and export the redacted results.
+See the [stress tests and measurements](tests/STRESS.md) and [recovery tests and two-device checklist](tests/README.md) for reproduction commands and outcomes. The [implementation notes](docs/IMPLEMENTATION-NOTES.md) describe protocol behaviour and the verification matrix. The [benchmark report](docs/BENCHMARK-REPORT.md) contains comparative results and reproduction commands. To test on physical devices, open the Pages demo, follow its multi-device checklist and export the redacted results.

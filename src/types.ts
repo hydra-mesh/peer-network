@@ -65,6 +65,7 @@ export interface TransferSink {
 export interface TransferOptions {
   target: string
   signal?: AbortSignal
+  /** Report acknowledged bytes. Thrown errors or rejected promises interrupt the transfer. */
   onProgress?(bytes: number, total: number): void
 }
 export interface AudioFrame {
@@ -94,6 +95,7 @@ export interface NetworkStats {
 export interface ProbeOptions {
   bytes?: number
   signal?: AbortSignal
+  /** Report acknowledged bytes. Thrown errors or rejected promises interrupt the transfer. */
   onProgress?(bytes: number, total: number): void
 }
 export interface ProbeResult {

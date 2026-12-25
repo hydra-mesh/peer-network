@@ -18,6 +18,9 @@ test('validates topic, JSON limits and binary view bounds', () => {
   throws(() => expectSize(new Blob(['test'])), {code: 'invalid'})
   equal(expectSize(new Uint8Array(new ArrayBuffer(16), 5, 3), 3), 3)
   equal(expectSize('é'), 4)
+  equal(expectSize('a'.repeat(131070)), 131072)
+  throws(() => expectSize('a'.repeat(4 * 1024 * 1024)), {code: 'invalid'})
+  throws(() => expectSize('é'.repeat(65536)), {code: 'invalid'})
 })
 
 test('bounded work can be cancelled even if application I/O never returns', async () => {
@@ -102,5 +105,59 @@ test('wrong offsets, duplicates and incorrect hashes cannot commit a sink', asyn
   await rejects(send({op: 'end'}, 'bad digest'), {code: 'rejected'})
   equal(aborted, 3)
   equal(closes, 0)
+  receiver.close()
+})
+
+test('file I/O failures settle, cancel staging and release both slots for reuse', async () => {
+  const {sender, receiver} = paired()
+  const target = 'receiver'
+  const source = {name: 'sample', size: 2, read: () => Uint8Array.of(1, 2)}
+  let offers = 0
+  let published = 0
+  let aborted = 0
+  let fault
+  receiver.onTransfer(async () => {
+    offers++
+    if (fault === 'offer') throw new Error('Storage unavailable')
+    if (fault === 'sink') return {close() { published++ }, abort() { aborted++ }}
+    return {
+      async write() {
+        if (fault === 'write') throw new Error('Disk full')
+      },
+      close() { published++ },
+      async abort() {
+        aborted++
+        throw new Error('Cleanup failure')
+      }
+    }
+  })
+  for (const bad of [null, {}, {...source, read: 1}, {...source, size: 2 ** 33 + 1}]) {
+    await rejects(sender.send(bad, {target}), {code: 'invalid'})
+  }
+  equal(offers, 0)
+  for (fault of ['offer', 'sink', 'write', 'read', 'progress']) {
+    const read = fault === 'read' ? async () => { throw new Error('Read failed') } : source.read
+    await rejects(sender.send({...source, read}, {
+      target,
+      async onProgress(bytes) {
+        if (bytes && fault === 'progress') throw new Error('Progress failed')
+      }
+    }), {code: 'transfer-interrupted'})
+  }
+  equal(published, 0)
+  equal(aborted, 4)
+  fault = undefined
+  const controller = new AbortController()
+  await rejects(sender.send(source, {
+    target, signal: controller.signal,
+    onProgress() {
+      controller.abort()
+      return new Promise(() => {})
+    }
+  }), {code: 'transfer-interrupted'})
+  await sender.send(source, {target})
+  equal(aborted, 5)
+  equal(published, 1)
+  sender.close()
   receiver.close()
 })
