@@ -1,10 +1,22 @@
 # Peer Network
 
-A browser-first TypeScript library for direct, encrypted peer-to-peer communication between devices. Built for [Hydra Mesh](https://github.com/hydra-mesh), independent of Hydra, AI models and workload scheduling.
+Peer Network is a browser-first TypeScript library for direct WebRTC rooms. Independent browsers discover each other through signalling, then exchange messages, RPC, binary data and audio over an encrypted peer mesh. You can also join the same rooms from Node.js with an optional WebRTC implementation.
 
-**Status:** implementation brief and proposed interface. The library, benchmarks and public demo are not yet implemented or verified.
+[Open the GitHub Pages demo](https://hydra-mesh.github.io/peer-network/). The demo uses public Trystero Nostr signalling by default and accepts a custom WebSocket relay. Use synthetic data when testing with public relays.
 
-## Proposed usage
+## Install from GitHub
+
+Use Node.js 22 or newer and Git to install and build the package. The package exports ES modules and TypeScript declarations.
+
+```sh
+npm install github:hydra-mesh/peer-network
+```
+
+For reproducible installs, append `#` followed by a full Git commit SHA to the GitHub dependency in your package manifest. Commit your dependency lockfile as well. Distribution is through GitHub. The package has no npm registry release. The repository has no library license grant yet. Contact the repository owner before redistribution or incorporating the source into another project.
+
+## Join a room
+
+Generate a high-entropy secret once when creating an invitation and share the room ID and secret with participants through a trusted channel. An invitation shared as a URL can put its secret in the fragment.
 
 ```ts
 import { joinRoom } from '@hydra-mesh/peer-network';
@@ -14,52 +26,64 @@ const room = await joinRoom({
   secret: invitation.secret,
 });
 
-const unsubscribe = room.onMessage(message => {
-  console.log(message.peerId, message.topic, message.data);
+const offPeer = room.onPeer(({ type, peer }) => {
+  console.log(type, peer.peerId, peer.state);
 });
+const offMessage = room.onMessage(({ peerId, topic, data }) => {
+  console.log(peerId, topic, data);
+});
+const offEcho = room.handleRequest('echo', ({ data }) => data);
 
-await room.send('device-status', { ready: true });
-unsubscribe();
+// Once room.peers contains a connected peer:
+const peer = room.peers.find(peer => peer.state === 'connected');
+if (peer) {
+  await room.send('device-status', { ready: true });
+  const reply = await room.request('echo', new Uint8Array([1, 2, 3]), {
+    target: peer.peerId,
+    timeoutMs: 2000,
+  });
+  console.log(reply);
+}
+
+offPeer();
+offMessage();
+offEcho();
 await room.leave();
 ```
 
-The example is illustrative, not an already working API. The final implementation should keep the interface simple:
+One way to generate an invitation is to hex-encode 24 cryptographically random bytes. Hex is accepted by the secret format.
 
-| Capability | Expected result |
-| --- | --- |
-| Join/leave a room | Discover and connect to other devices automatically. |
-| Peer presence and health | Observe membership, connection state and reconnects. |
-| Messages and RPC | Target peers or broadcast; send typed data and request responses. |
-| Binary and streaming transfer | Efficient typed-array traffic and large files, with backpressure, progress and integrity checks. |
-| Audio/media | Exchange WebRTC media tracks or timestamped binary audio frames. |
-| Network measurements | Measure per-peer latency and throughput on demand; observe available connection health. |
-
-All implementation-specific protocol details stay private. Ordinary consumers should not have to know how signalling, framing, chunking or reconnection works.
-
-## Architecture
-
-Start with [Trystero](https://trystero.dev/) for room discovery, identity, connections, media and messaging. Evaluate [Pooled](https://github.com/Nehanth/pooled)'s specialized WebRTC wire implementation as a reference for faster binary transfer; adopt optimizations only when reproducible benchmarks show a benefit.
-
-Browser-only rooms are mandatory. Optional native/CLI peers must use the same WebRTC protocol, not a second network. A room must survive the departure of its original creator while other peers remain connected. Own signalling infrastructure must be supported. Established direct connections may continue without internet, but new connections and some reconnects still need an available signalling mechanism.
-
-Keep recovery semantics explicit: reliable channels do not guarantee delivery across disconnects, and application state or incomplete inference jobs are not automatically recovered by the network library. The library provides transport and recovery primitives, not AI orchestration or session persistence. No hidden data relay, telemetry, mandatory server-side processing, required native install or WebGPU dependency.
-
-## Installation from GitHub
-
-Once implemented and verified, install the library directly from this public repository:
-
-```sh
-npm install github:hydra-mesh/peer-network
+```ts
+const secret = Array.from(crypto.getRandomValues(new Uint8Array(24)),
+  byte => byte.toString(16).padStart(2, '0')).join('');
 ```
 
-Pin a published Git tag for reproducible builds. The package must build and import successfully in fresh TypeScript and JavaScript consumer projects. No npm registry publication or npm API key is needed.
+- **Room and peers.** A successful join initializes the local endpoint. Read `peers` for current presence and use `onPeer` for updates. Set `waitForPeerMs` when you need an authenticated remote peer before continuing. A mismatched invitation can surface as an authentication error or a deadline if the relay offers no usable evidence. A creator can join an empty room with the default settings.
+- **Messages and RPC.** JSON, `ArrayBuffer` and `Uint8Array` payloads are capped at 128 KiB. Receivers see binary as `Uint8Array`. Omit `target` to broadcast to connected peers. `send` completes after local submission. Requests return one response and accept a deadline and an `AbortSignal`. Disruption after submission gives `NetworkError.code === 'indeterminate'` when execution may have occurred. Application handlers should validate their own schemas and implement idempotency where needed.
+- **Files.** Pass `sendFile({name, size, read}, {target, signal, onProgress})` a range reader such as `File.slice(offset, offset + length).arrayBuffer()` wrapped in a `Uint8Array`. Register `onTransfer(offer => sink)` on the receiver. The sink writes a chunk at a time and receives `close()` on verified completion or `abort(error)` after interruption. Progress reports acknowledged bytes. An interrupted or unacknowledged transfer requires an explicit restart. Use a staged sink and publish the file only from `close()`.
+- **Audio.** `addAudioTrack` accepts a caller-owned live track. The returned function removes it from the room. Stop the track yourself when finished. `onAudioStream` delivers remote streams. `sendAudioFrame` and `onAudioFrame` exchange bounded, timestamped PCM16 little-endian bytes on the reliable data channel. Capture, clock alignment and playback buffering belong to the caller.
+- **Measurements.** `ping` returns application RTT in milliseconds. `stats` exposes the selected route and ICE RTT where the runtime reports them. `probe` is an explicit, cancellable goodput test capped at 16 MiB. Queued bytes are the application's local reservations.
+- **Recovery.** Trystero attempts to rediscover peers after a dropped connection. A surviving endpoint may reconnect with the same peer ID. A reload or runtime restart may change identity. Application state, file offsets and pending RPC execution require caller handling. `leave()` releases the room and its subscriptions.
 
-## Browser demo
+## Signalling and Node.js
 
-**Required deliverable:** deploy a browser-only test page at the expected GitHub Pages URL https://hydra-mesh.github.io/peer-network/. It must use the same exported library API, allow real multi-device room tests, messaging, file and audio transfers, network benchmarks, and reconnect tests. Deployment is pending implementation; this is not a verified live link.
+For a relay you control, use Trystero's WebSocket relay server. In a checkout, run `npm ci` and `npm run relay` to start it on `127.0.0.1:3002`. Set `RELAY_HOST` and `RELAY_PORT` when deploying behind your HTTPS WebSocket reverse proxy. Pass the same `signallingUrls: ['wss://relay.example.com/']` on all peers. For local tests on localhost, use `ws://127.0.0.1:3002`. The library uses Trystero's default STUN configuration unless you supply `iceServers`. Set `iceServers: []` for host candidates only. TURN is opt-in via `iceServers`.
 
-## Implementation and evaluation
+Node.js peers can install `werift@0.29.4` separately and pass its `RTCPeerConnection` constructor as `rtcPolyfill`. In TypeScript, werift's DOM compatibility type may require an explicit `as unknown as typeof globalThis.RTCPeerConnection` cast. The same room ID, secret and relay settings work for browser and CLI participants. Linux Node.js has verified data interoperability. Native audio tracks and physical cross-OS/mobile combinations still need verification.
 
-Read [docs/IMPLEMENTATION-NOTES.md](docs/IMPLEMENTATION-NOTES.md) for the actual coding assignment, qualification of upstream libraries, benchmarking methodology, compatibility and fault tests, signalling/privacy requirements, packaging, and demo deployment.
+Signalling relays can observe signalling traffic, timing and connection metadata. The shared invitation grants room admission. Keep it private and use separate application-level identity when participants require individually verifiable authorization. The app transmits message, file and audio content on WebRTC. Peers might stay connected when signalling goes down. New connections and some recoveries need reachable signalling, and restrictive NAT or firewalls can prevent a direct connection without TURN.
 
-Once implementation and testing are complete, rewrite this README and the implementation notes to document the actual API, dependencies, measured performance and verified platform support. Preserve comparative experiments in a separate historical benchmark report. Do not retain speculative functionality as if it were already implemented.
+## Develop and verify
+
+```sh
+npm ci
+npm test
+npm run lint
+npx playwright install --with-deps chromium firefox webkit
+npm run test:browser
+npm run test:native
+npm run demo:dev
+npm run demo:build
+```
+
+The [implementation notes](docs/IMPLEMENTATION-NOTES.md) describe protocol behaviour and the verification matrix. The [benchmark report](docs/BENCHMARK-REPORT.md) contains comparative results and reproduction commands. To test on physical devices, open the Pages demo, follow its multi-device checklist and export the redacted results.

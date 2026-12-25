@@ -1,0 +1,47 @@
+{
+  "name": "@hydra-mesh/peer-network",
+  "version": "0.1.0",
+  "description": "Browser-first peer-to-peer rooms over WebRTC",
+  "type": "module",
+  "repository": "github:hydra-mesh/peer-network",
+  "license": "UNLICENSED",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist",
+    "README.md",
+    "THIRD-PARTY-NOTICES.md"
+  ],
+  "scripts": {
+    "prepare": "npm run build",
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "lint": "tsc -p tsconfig.json --noEmit --noUnusedLocals --noUnusedParameters",
+    "demo:build": "npm run build && vite build --config demo/vite.config.mjs",
+    "demo:dev": "npm run build && vite --config demo/vite.config.mjs",
+    "test": "npm run build && node --test tests/unit/*.test.mjs",
+    "test:browser": "playwright test --config tests/playwright.config.mjs",
+    "test:native": "node --test tests/native.test.mjs",
+    "relay": "node tests/relay.mjs"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "@noble/hashes": "2.5.1",
+    "@trystero-p2p/nostr": "0.27.0",
+    "@trystero-p2p/ws-relay": "0.27.0"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.66.1",
+    "typescript": "5.9.3",
+    "vite": "8.4.6",
+    "werift": "0.29.4",
+    "ws": "8.23.4"
+  }
+}

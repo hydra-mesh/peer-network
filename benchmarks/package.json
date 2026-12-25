@@ -1,0 +1,16 @@
+{
+  "name": "peer-network-benchmarks",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "bench": "node run.mjs"
+  },
+  "dependencies": {
+    "@trystero-p2p/ws-relay": "0.27.0",
+    "peer": "1.0.2",
+    "peerjs": "1.5.5",
+    "playwright": "1.66.1",
+    "vite": "7.3.1",
+    "ws": "8.23.4"
+  }
+}

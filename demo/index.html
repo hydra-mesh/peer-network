@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>Peer Network</title>
+  <meta name="description" content="Test browser-to-browser messaging, file transfers and audio across your devices.">
+</head>
+<body>
+  <main>
+    <header class="masthead">
+      <div>
+        <h1>Peer Network</h1>
+        <p>Connect your devices to test WebRTC messaging, files and audio.</p>
+      </div>
+      <a class="source" href="https://github.com/hydra-mesh/peer-network">View source ↗</a>
+    </header>
+
+    <section class="panel room-panel" aria-labelledby="room-heading">
+      <div class="section-heading">
+        <h2 id="room-heading">Room</h2>
+        <span class="state" id="room-state" data-state="idle">Disconnected</span>
+      </div>
+      <form id="room-form">
+        <fieldset id="credentials">
+          <div class="field-grid">
+            <label>Room ID<input id="room-id" name="room" required maxlength="128" autocapitalize="off" spellcheck="false" autocomplete="off"></label>
+            <label>Invitation secret<input id="secret" name="secret" required type="password" maxlength="256" autocapitalize="off" spellcheck="false" autocomplete="off"></label>
+          </div>
+          <details>
+            <summary>Signalling settings</summary>
+            <label>Custom WebSocket relay URL <input id="relay" name="relay" type="url" placeholder="wss://relay.example.org" autocapitalize="off" spellcheck="false" autocomplete="off"></label>
+            <p class="hint">Leave blank to use the public relay configuration. All devices need the same relay configuration.</p>
+          </details>
+        </fieldset>
+        <div class="actions">
+          <button type="submit" class="primary" id="join">Join room</button>
+          <button type="button" id="create">Create room</button>
+          <button type="button" id="invite" disabled>Copy invitation</button>
+          <button type="button" id="leave" disabled>Leave room</button>
+        </div>
+      </form>
+      <div id="invite-fallback" hidden>
+        <label>Invitation link<input id="invite-link" readonly autocomplete="off"></label>
+      </div>
+      <p class="hint" id="signalling"></p>
+      <p class="status" id="room-status" role="status">Create a room or open an invitation from another device.</p>
+    </section>
+
+    <section class="panel" aria-labelledby="peers-heading">
+      <div class="section-heading">
+        <h2 id="peers-heading">Peers</h2>
+        <button type="button" id="refresh" disabled>Refresh connection stats</button>
+      </div>
+      <p class="hint" id="local-peer" hidden></p>
+      <p class="hint" id="empty-peers">Connected devices will appear here.</p>
+      <ul class="peer-list" id="peers"></ul>
+    </section>
+
+    <div class="dashboard">
+      <section class="panel" aria-labelledby="messages-heading">
+        <h2 id="messages-heading">Messages</h2>
+        <form id="message-form">
+          <label>Recipient<select class="target" id="message-target"><option value="">All connected peers</option></select></label>
+          <label>Message<input id="message" maxlength="512" required placeholder="Type a message"></label>
+          <button type="submit" class="primary" id="send" disabled>Send message</button>
+        </form>
+        <ol class="messages" id="messages" aria-live="polite" aria-label="Recent messages"></ol>
+      </section>
+
+      <section class="panel" aria-labelledby="file-heading">
+        <h2 id="file-heading">Files</h2>
+        <label>Recipient<select class="target" id="file-target" required><option value="">Choose a peer</option></select></label>
+        <label class="drop" id="drop">Choose or drop a file<input id="file" type="file"></label>
+        <p class="hint" id="file-selection">Up to 32 MiB per file.</p>
+        <div class="actions">
+          <button type="button" id="send-file" class="primary" disabled>Send file</button>
+          <button type="button" id="cancel-file" disabled>Cancel transfer</button>
+        </div>
+        <progress id="file-progress" value="0" max="1" hidden aria-label="File transfer progress"></progress>
+        <p class="status" id="file-status" role="status"></p>
+        <progress id="receive-progress" value="0" max="1" hidden aria-label="Incoming file progress"></progress>
+        <p class="status" id="receive-status" role="status"></p>
+        <div id="received" hidden>
+          <p id="received-name"></p>
+          <button type="button" id="save-file">Save verified file</button>
+        </div>
+      </section>
+
+      <section class="panel" aria-labelledby="audio-heading">
+        <h2 id="audio-heading">Live audio</h2>
+        <p class="hint">Audio plays on receiving devices. Use headphones for microphone tests. Keep this page in the foreground on mobile.</p>
+        <div class="actions">
+          <button type="button" id="mic" disabled>Share microphone</button>
+          <button type="button" id="tone" disabled>Share test tone</button>
+          <button type="button" id="stop-audio" disabled>Stop sharing</button>
+        </div>
+        <p class="status" id="audio-status" role="status"></p>
+        <ul class="audio-list" id="audio-list"></ul>
+      </section>
+
+      <section class="panel" aria-labelledby="bench-heading">
+        <h2 id="bench-heading">Network tests</h2>
+        <div class="field-grid">
+          <label>Peer<select class="target" id="bench-target"><option value="">Choose a peer</option></select></label>
+          <label>Binary test size<select id="bench-size">
+            <option value="4096">4 KiB</option>
+            <option value="40960">40 KiB</option>
+            <option value="1048576" selected>1 MiB</option>
+            <option value="8388608">8 MiB</option>
+          </select></label>
+        </div>
+        <div class="actions">
+          <button type="button" id="ping" disabled>Ping</button>
+          <button type="button" id="binary-test" disabled>Test binary</button>
+          <button type="button" id="mixed-test" disabled>Test mixed traffic</button>
+          <button type="button" id="cancel-test" disabled>Cancel test</button>
+        </div>
+        <p class="hint">The mixed test runs a binary transfer, repeated pings and synthetic audio frames together.</p>
+        <progress id="bench-progress" value="0" max="1" hidden aria-label="Binary test progress"></progress>
+        <p class="status" id="bench-status" role="status"></p>
+      </section>
+    </div>
+
+    <section class="panel guide">
+      <details>
+        <summary>Multi-device test checklist</summary>
+        <ol>
+          <li>Open this HTTPS page on Windows, Linux, macOS and a phone. Keep at least three devices on the same Wi-Fi for the first test.</li>
+          <li>Create a room on one device. Copy its invitation and open the link on each other device, then select <strong>Join room</strong>. Check the peer list and refresh connection stats.</li>
+          <li>Send a broadcast, then target one peer. Send a test file in each direction and save it after verification.</li>
+          <li>Share a test tone, then run a mixed traffic test. Use the receiver’s audio controls if its browser requires a tap to start playback.</li>
+          <li>Close the original device’s tab and verify that the other devices can still exchange messages. Briefly disconnect a remaining device from Wi-Fi while its page stays open. Reconnect Wi-Fi, watch peer status and send another message.</li>
+          <li>Interrupt a file transfer, restore the connection and use <strong>Send file</strong> again if the transfer reports that it needs a retry.</li>
+        </ol>
+      </details>
+      <div class="actions">
+        <button type="button" id="export">Export redacted results</button>
+      </div>
+    </section>
+
+    <footer>
+      <p id="version"></p>
+      <p>Use synthetic data in public demo rooms. Messages, files and audio are exchanged between peers. The demo has no analytics or recording.</p>
+    </footer>
+  </main>
+  <script type="module" src="/src/main.ts"></script>
+</body>
+</html>

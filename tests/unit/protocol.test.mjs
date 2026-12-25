@@ -1,0 +1,104 @@
+import {deepEqual, equal, rejects, throws} from 'node:assert/strict'
+import test from 'node:test'
+import {joinRoom, NetworkError} from '../../dist/index.js'
+import {assertTopic, bounded, chunkBytes, expectSize} from '../../dist/protocol.js'
+import {Transfers} from '../../dist/transfer.js'
+
+test('validates room invitations and identifies an unsupported runtime', async () => {
+  await rejects(joinRoom({roomId: 'room', secret: '123456'}), {code: 'invalid'})
+  await rejects(joinRoom({roomId: 'room', secret: 'a'.repeat(32)}), {code: 'unsupported'})
+})
+
+test('validates topic, JSON limits and binary view bounds', () => {
+  assertTopic('voice.pcm/v1')
+  throws(() => assertTopic('invalid topic'), {code: 'invalid'})
+  throws(() => expectSize({x: Infinity}), {code: 'invalid'})
+  throws(() => expectSize(new Uint8Array(8), 7), {code: 'invalid'})
+  equal(expectSize(new Uint8Array(new ArrayBuffer(16), 5, 3), 3), 3)
+  equal(expectSize('é'), 4)
+})
+
+test('bounded work can be cancelled even if application I/O never returns', async () => {
+  const controller = new AbortController()
+  const work = bounded(new Promise(() => {}), controller.signal)
+  controller.abort()
+  await rejects(work, {code: 'aborted'})
+})
+
+function paired() {
+  const ends = []
+  function endpoint(peerId) {
+    const end = {peerId}
+    ends.push(end)
+    return {
+      onReceive: callback => { end.gate = callback },
+      onRequest: callback => { end.handle = callback },
+      async request(data, options) {
+        const far = ends.find(other => other !== end)
+        const context = {...options, peerId, kind: 'request',
+          byteLength: data instanceof Uint8Array ? data.length : JSON.stringify(data).length}
+        if (!far.gate(context)) throw new NetworkError('rejected', 'Blocked by receive gate')
+        return far.handle(data, context)
+      }
+    }
+  }
+  const controller = new AbortController()
+  const senderAction = endpoint('sender')
+  const receiverAction = endpoint('receiver')
+  const sender = new Transfers(senderAction, controller.signal)
+  const receiver = new Transfers(receiverAction, controller.signal)
+  return {sender, receiver, senderAction, signal: controller.signal}
+}
+
+test('streamed file uses correct offsets and verifies an empty and a multi-chunk transfer', async () => {
+  const {sender, receiver} = paired()
+  const results = []
+  receiver.onTransfer(({size}) => {
+    let written = 0
+    return {
+      write(bytes, offset) {
+        equal(offset, written)
+        equal(bytes.length, Math.min(chunkBytes, size - offset))
+        written += bytes.length
+      },
+      close() { results.push(written) }
+    }
+  })
+  for (const size of [0, chunkBytes + 1]) {
+    const progress = []
+    await sender.send({name: 'sample.bin', size, read: (_, length) => new Uint8Array(length)}, {
+      target: 'receiver', onProgress: bytes => progress.push(bytes)
+    })
+    equal(progress[0], 0)
+    equal(progress.at(-1), size)
+  }
+  deepEqual(results, [0, chunkBytes + 1])
+  sender.close()
+  receiver.close()
+})
+
+test('wrong offsets, duplicates and incorrect hashes cannot commit a sink', async () => {
+  const {receiver, senderAction, signal} = paired()
+  let aborted = 0
+  let closes = 0
+  receiver.onTransfer(() => ({
+    write() {},
+    close() { closes++ },
+    abort() { aborted++ }
+  }))
+  const id = 'a'.repeat(36)
+  const send = (metadata, data = null) =>
+    senderAction.request(data, {signal, metadata: {id, ...metadata}})
+
+  await send({op: 'begin', name: 'sample', size: 2})
+  await rejects(send({op: 'chunk', offset: 1}, new Uint8Array(2)), {code: 'invalid'})
+  await send({op: 'begin', name: 'sample', size: 2})
+  await send({op: 'chunk', offset: 0}, new Uint8Array(2))
+  await rejects(send({op: 'chunk', offset: 0}, new Uint8Array(2)), {code: 'invalid'})
+  await send({op: 'begin', name: 'sample', size: 2})
+  await send({op: 'chunk', offset: 0}, new Uint8Array(2))
+  await rejects(send({op: 'end'}, 'bad digest'), {code: 'rejected'})
+  equal(aborted, 3)
+  equal(closes, 0)
+  receiver.close()
+})
