@@ -2,7 +2,10 @@ import {joinRoom} from '../dist/index.js';
 import {RTCPeerConnection} from 'werift';
 
 let room;
-let receipt;
+const receipts = [];
+const messages = [];
+const frames = [];
+let pending;
 const respond = (id, value) => process.send({id, value});
 
 const bytesAt = (offset, length) =>
@@ -12,6 +15,12 @@ const operations = {
   async join(options) {
     room = await joinRoom({...options, rtcPolyfill: RTCPeerConnection, iceServers: []});
     room.handleRequest('echo', ({data}) => data);
+    room.onMessage(({peerId, topic, data}) => messages.push({peerId, topic, data}));
+    room.onAudioFrame(({peerId, timestamp, data}) => frames.push({peerId, timestamp, bytes: [...data]}));
+    room.handleRequest('hold', ({signal}) => {
+      pending = signal;
+      return new Promise(() => {});
+    });
     room.onTransfer(({name, size, peerId}) => {
       let written = 0;
       return {
@@ -24,7 +33,7 @@ const operations = {
         },
         close() {
           if (written !== size) throw new Error('transfer is incomplete');
-          receipt = {size, name, peerId};
+          receipts.push({size, name, peerId});
         },
       };
     });
@@ -35,7 +44,19 @@ const operations = {
   async file({target, size}) {
     await room.sendFile({name: 'from-cli.bin', size, read: bytesAt}, {target});
   },
-  receipt: () => receipt ?? null,
+  receipt: () => receipts.at(-1) ?? null,
+  async send({target, sequence}) {
+    await room.send('round', sequence, {target});
+    await room.sendAudioFrame({
+      data: Uint8Array.of(sequence, 0), timestamp: sequence, sampleRate: 16_000, channels: 1,
+    }, {target});
+  },
+  drain: () => ({messages: messages.splice(0), frames: frames.splice(0), files: receipts.splice(0)}),
+  holding: () => pending?.aborted === false,
+  async leaveRoom() {
+    await room.leave();
+    return {peers: room.peers, aborted: pending?.aborted};
+  },
   leave: () => room.leave(),
 };
 
