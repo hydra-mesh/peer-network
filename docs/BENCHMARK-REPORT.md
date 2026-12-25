@@ -36,7 +36,14 @@ A separate qualification run measured the three-process stock Trystero mesh. Fir
 
 The final facade adds typed limits, SHA-256 verification, per-chunk sink acknowledgements and recovery semantics. Its full engine mesh became ready in 798 ms. The workload transferred 100 MiB in each direction and delivered all 240 expected PCM receipts across the three engines. Overall elapsed time was 18.05 s. Application echo p50/p95/p99 was 7.41/14.43/15.62 ms (25 samples); PCM arrival gap p95/p99 was 34.60/37.00 ms (234 gaps). The suite separately delivered a live synthetic WebRTC audio track from Chromium to Firefox.
 
-A dedicated opt-in 1 GiB transfer between two independent Chromium processes verified every byte and SHA-256, with 256 KiB reads and writes. It completed in 118.35 s at 8.65 MiB/s. The source and receiver held only bounded chunks and hash state. The browser build measured about 192 KB minified and 68 KB gzip, including both signalling strategies and the demo. Direct, side-by-side final facade results and renderer heap samples are recorded in the accompanying data.
+A dedicated opt-in 1 GiB transfer between two independent Chromium processes verified every byte and SHA-256, with 256 KiB reads and writes. It completed in 118.35 s at 8.65 MiB/s. The source and receiver held only bounded chunks and hash state. The browser build measured about 192 KB minified and 68 KB gzip, including both signalling strategies and the demo. The three-round side-by-side rerun used the same workloads and host for stock Trystero and the public message facade.
+
+| Transport | 40 KiB RTT p50 / p95 / p99 | Bulk MiB/s | Mixed control p95 / p99 | Verified file MiB/s |
+| --- | ---: | ---: | ---: | ---: |
+| Stock Trystero | 3.4 / 5.8 / 6.6 ms | 32.3 | 6.4 / 14.1 ms | — |
+| Peer Network | 4.3 / 6.7 / 14.8 ms | 31.7 | 5.3 / 10.5 ms | 8.3 |
+
+The verified file test used the production `sendFile` API and its sequential acknowledgements, with a different sink and checksum from the message-stream benchmark. Median sender renderer task duration across the echo, bulk and mixed portions was 1.47 s for the facade and 1.32 s for stock. Median sender JavaScript heap sampled after those portions was 4.26 MB and 3.80 MB respectively. These Chrome DevTools snapshots are neither peak memory nor process RSS and exclude some backing storage. The library did not increase raw message goodput in the rerun. Its bounded file path trades throughput for verified sink completion and an explicit failure outcome.
 
 ## Reproduce
 
@@ -52,4 +59,4 @@ BENCH_METHODS=library,trystero BENCH_MESH=0 BENCH_OUTPUT=results/facade.json npm
 
 From the repository root, `PEER_NETWORK_BULK_MIB=100 npm run test:browser` selects 100 MiB per direction in the integration test. Set `PEER_NETWORK_TEST_1GIB=1` and use Playwright's `-g 'optional 1 GiB'` filter for the opt-in large transfer. Tests and benchmarks require the browser installation and OS dependencies. Stop other local builds and benchmarks while measuring.
 
-Raw results are preserved in [transport.json](../benchmarks/results/transport.json) and [qualification.json](../benchmarks/results/qualification.json). The comparative run's additional mesh stage was interrupted by a development file reload after all 24 pair samples had completed. The separate qualification run provides the reported mesh result. The current runner disables development reloads while measuring.
+Raw results are preserved in [transport.json](../benchmarks/results/transport.json), [qualification.json](../benchmarks/results/qualification.json) and [facade-final.json](../benchmarks/results/facade-final.json). The comparative run's additional mesh stage was interrupted by a development file reload after all 24 pair samples had completed. The separate qualification run provides the reported mesh result. The current runner disables development reloads while measuring.

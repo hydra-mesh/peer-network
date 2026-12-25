@@ -12,7 +12,7 @@ Use Node.js 22 or newer and Git to install and build the package. The package ex
 npm install github:hydra-mesh/peer-network
 ```
 
-For reproducible installs, pin a tested Git commit. For example, run `npm install github:hydra-mesh/peer-network#e185468`. Commit your dependency lockfile as well. Distribution is through GitHub. The package has no npm registry release. The repository has no library license grant yet. Contact the repository owner before redistribution or incorporating the source into another project.
+For reproducible installs, pin a tested Git commit. For example, run `npm install github:hydra-mesh/peer-network#d919541`. Commit your dependency lockfile as well. Distribution is through GitHub. The package has no npm registry release. The repository has no library license grant yet. Contact the repository owner before redistribution or incorporating the source into another project.
 
 ## Join a room
 
@@ -67,7 +67,13 @@ const secret = Array.from(crypto.getRandomValues(new Uint8Array(24)),
 
 ## Signalling and Node.js
 
-For a relay you control, use Trystero's WebSocket relay server. In a checkout, run `npm ci` and `npm run relay` to start it on `127.0.0.1:3002`. Set `RELAY_HOST` and `RELAY_PORT` when deploying behind your HTTPS WebSocket reverse proxy. Pass the same `signallingUrls: ['wss://relay.example.com/']` on all peers. For local tests on localhost, use `ws://127.0.0.1:3002`. The library uses Trystero's default STUN configuration unless you supply `iceServers`. Set `iceServers: []` for host candidates only. TURN is opt-in via `iceServers`.
+For a relay you control, use Trystero's WebSocket relay server. In a checkout, run `npm ci` and `npm run relay` to start it on `127.0.0.1:3002`. Set `RELAY_HOST` and `RELAY_PORT` when deploying behind your HTTPS WebSocket reverse proxy. Pass the same `signallingUrls: ['wss://relay.example.com/']` on all peers. For local tests on localhost, use `ws://127.0.0.1:3002`. Trystero defaults to Google's public STUN endpoints and Cloudflare STUN unless you supply `iceServers`. Set `iceServers: []` for host candidates only. TURN is opt-in via `iceServers`. For example, with the local relay running on port 3002 and your domain pointing at the server, Caddy can terminate TLS and forward the WebSocket upgrade:
+
+```caddyfile
+relay.example.com {
+  reverse_proxy 127.0.0.1:3002
+}
+```
 
 Node.js peers can install `werift@0.29.4` separately and pass its `RTCPeerConnection` constructor as `rtcPolyfill`. In TypeScript, werift's DOM compatibility type may require an explicit `as unknown as typeof globalThis.RTCPeerConnection` cast. The same room ID, secret and relay settings work for browser and CLI participants. Linux Node.js has verified data interoperability. Native audio tracks and physical cross-OS/mobile combinations still need verification.
 
