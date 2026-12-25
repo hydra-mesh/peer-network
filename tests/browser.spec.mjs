@@ -12,7 +12,11 @@ const launchOptions = {
       '--autoplay-policy=no-user-gesture-required',
     ],
   },
-  firefox: {firefoxUserPrefs: {'media.peerconnection.ice.obfuscate_host_addresses': false}},
+  firefox: {firefoxUserPrefs: {
+    'media.peerconnection.ice.obfuscate_host_addresses': false,
+    'media.navigator.streams.fake': true,
+    'media.navigator.permission.disabled': true,
+  }},
 };
 
 let fixture;
@@ -207,35 +211,111 @@ test('authentication, bounded payloads, and RPC cancellation and timeout', async
   expect(fixture.errors).toEqual([]);
 });
 
-test('loss during an RPC and a partial transfer recovers with a fresh link', async () => {
-  const [a, b] = await Promise.all([open(), open()]);
-  const {ids: [aId, bId]} = await connect([a, b]);
+/** Reuse the live source and run the previous publication's unsubscribe after republishing. */
+async function exchange({page}, target, cycle) {
+  await page.evaluate(async ({target, cycle}) => {
+    const t = window.networkTest;
+    await t.room.send('round', cycle, {target});
+    await t.sendFrames(1);
+    await t.sendFile(target, 300_000, undefined, `round-${cycle}.bin`);
+  }, {target, cycle});
+  await expect(echo({page}, target, cycle)).resolves.toBe(cycle);
+  expect(await page.evaluate(target => window.networkTest.sendTrack(target, true), target))
+    .toEqual({duplicate: 'busy', attached: 1});
+}
 
-  await b.page.evaluate(() => { window.networkTest.streamDelay = 30; });
+/** Require one delivery per round, including after re-registering listeners in a new room. */
+async function verifyRound({page}, target, cycle) {
+  await poll(() => page.evaluate(() => {
+    const t = window.networkTest;
+    return {
+      messages: t.messages,
+      frames: [...t.audio].map(([id, frames]) => [id, frames.map(frame => frame.bytes)]),
+      files: t.received.map(file => file.name),
+      live: t.receivers.map(track => track.readyState === 'live' && !track.muted),
+    };
+  })).toEqual({
+    messages: [{peerId: target, topic: 'round', data: cycle}],
+    frames: [[target, [640]]],
+    files: [`round-${cycle}.bin`],
+    live: [true],
+  });
+}
+
+/** Cut the link only once the receiver is inside both the transfer and the RPC. */
+async function interrupt(a, b, target, drop) {
+  await b.page.evaluate(() => {
+    window.networkTest.streamDelay = 30;
+    window.networkTest.written = 0;
+  });
   const disrupted = a.page.evaluate(target => {
-    const {room} = window.networkTest;
+    const t = window.networkTest;
     return Promise.all([
-      window.networkTest.sendFile(target, 8 * 1024 * 1024, undefined, 'disrupted.bin'),
-      room.request('blackhole', null, {target, timeoutMs: 12_000}),
+      t.sendFile(target, 8 * 1024 * 1024, undefined, 'disrupted.bin'),
+      t.room.request('blackhole', null, {target, timeoutMs: 12_000}),
     ].map(promise => promise.then(() => 'unexpected success', error => error.code)));
-  }, bId);
+  }, target);
+  await poll(() => b.page.evaluate(() => {
+    const t = window.networkTest;
+    return t.written > 0 && t.pending === 1;
+  })).toBe(true);
+  await b.page.evaluate(drop => {
+    const t = window.networkTest;
+    return drop ? t.dropConnections() : t.room.leave();
+  }, drop);
+  await expect(disrupted).resolves.toEqual(['transfer-interrupted', 'indeterminate']);
+  await poll(() => b.page.evaluate(() => {
+    const t = window.networkTest;
+    return [t.aborted.length, t.received.length, t.pending];
+  })).toEqual([1, 1, 0]);
+  for (const {page} of [a, b]) {
+    await poll(() => page.evaluate(() => {
+      const t = window.networkTest;
+      return [t.track.readyState, ...t.receivers.map(track => track.readyState)];
+    })).toEqual(['live', 'ended']);
+  }
+}
 
-  await poll(() => b.page.evaluate(() => window.networkTest.written)).toBeGreaterThan(0);
-  const lossStart = performance.now();
-  await a.page.evaluate(() => window.networkTest.dropConnections());
-  const outcomes = await disrupted;
-  expect(outcomes).toEqual(['transfer-interrupted', 'indeterminate']);
-  expect(await b.page.evaluate(() => window.networkTest.received)).toEqual([]);
-  await poll(() => peersOf(a)).toEqual([bId]);
-  await poll(() => peersOf(b)).toEqual([aId]);
-  console.log(`Data channel drop recovered in ${(performance.now() - lossStart).toFixed(0)}ms`);
+/** Check the peer list at notification time, even if discovery already reconnected both peers. */
+async function verifyPresence({page}, peerId, returned) {
+  await poll(() => peersOf({page})).toEqual([peerId]);
+  const events = await page.evaluate(() => window.networkTest.events.filter(e => e.type !== 'reconnecting'));
+  expect(events).toEqual(returned ? [
+    {type: 'left', peerId, count: 0},
+    {type: 'reconnected', peerId, count: 1},
+  ] : [{type: 'joined', peerId, count: 1}]);
+  await page.evaluate(() => window.networkTest.resetRound());
+}
 
-  await b.page.evaluate(() => { window.networkTest.streamDelay = 0; });
-  await a.page.evaluate(target => window.networkTest.sendFile(target, 640 * 1024, undefined, 'retry.bin'), bId);
-  expect(await b.page.evaluate(() => window.networkTest.received))
-    .toEqual([expect.objectContaining({name: 'retry.bin', size: 640 * 1024})]);
-  expect(fixture.errors).toEqual([]);
-});
+for (const engine of new Set(engines)) {
+  test(`repeated channel loss and rejoin during RPC, audio and file transfer (Chromium + ${engine})`, async () => {
+    test.setTimeout(150_000);
+    const [a, b] = await Promise.all([open(), open(engine)]);
+    if (engine === 'webkit') await b.page.locator('main').click();
+    if (engine === 'firefox') await b.page.evaluate(() => { window.networkTest.fakeMicrophone = true; });
+    const {ids: [aId, bId]} = await connect([a, b]);
+
+    for (let cycle = 0; cycle <= 3; cycle++) {
+      await verifyPresence(a, bId, cycle > 0);
+      await verifyPresence(b, aId, cycle === 1);
+      await exchange(a, bId, cycle);
+      await exchange(b, aId, cycle);
+      await Promise.all([verifyRound(a, bId, cycle), verifyRound(b, aId, cycle)]);
+      if (cycle === 3) break;
+
+      const drop = cycle === 0;
+      await interrupt(a, b, bId, drop);
+      if (!drop) {
+        await poll(() => peersOf(a)).toEqual([]);
+        expect(await peersOf(b)).toEqual([]);
+        await b.page.evaluate(() => window.networkTest.stopTrack());
+        expect(await join(b)).toBe(bId);
+      }
+    }
+    await Promise.all([a, b].map(({page}) => page.evaluate(() => window.networkTest.leave())));
+    expect(fixture.errors).toEqual([]);
+  });
+}
 
 test('optional 1 GiB transfer verifies a deterministic source and sink', async () => {
   test.skip(process.env.PEER_NETWORK_TEST_1GIB !== '1', 'Run with PEER_NETWORK_TEST_1GIB=1')
@@ -250,3 +330,63 @@ test('optional 1 GiB transfer verifies a deterministic source and sink', async (
     .toEqual([expect.objectContaining({size, name: 'synthetic.bin'})])
   console.log(`1 GiB verified in ${(elapsedMs / 1000).toFixed(2)}s, ${(1024 * 1000 / elapsedMs).toFixed(2)} MiB/s`)
 })
+
+test('recovery endurance with blocked reads and concurrent RPC', async () => {
+  test.skip(process.env.PEER_NETWORK_ENDURANCE !== '1', 'Run with PEER_NETWORK_ENDURANCE=1');
+  test.setTimeout(600_000);
+  const [a, b] = await Promise.all([open(), open()]);
+  const {ids: [aId, bId]} = await connect([a, b]);
+  const latencies = [];
+  const recovery = [];
+  let blocked = 0;
+  let start;
+  for (let round = 0; round <= 100; round++) {
+    if (round === 1) start = performance.now();
+    // Interrupt a source after offer acceptance. Keep the read pending across rejoin.
+    await a.page.evaluate(target => new Promise(resolve => {
+      const t = window.networkTest;
+      t.result = t.room.sendFile({
+        name: 'held', size: 1,
+        read: () => new Promise(done => { t.release = () => done(Uint8Array.of(0)); resolve(); }),
+      }, {target}).then(() => 'unexpected success', error => error.code);
+    }), bId);
+    const loss = performance.now();
+    await b.page.evaluate(() => window.networkTest.leave());
+    await poll(() => peersOf(a)).toEqual([]);
+    expect(await join(b)).toBe(bId);
+    await poll(() => Promise.all([peersOf(a), peersOf(b)])).toEqual([[bId], [aId]]);
+    if (round) recovery.push(performance.now() - loss);
+
+    const result = await a.page.evaluate(async target => {
+      const t = window.networkTest;
+      const retry = () => t.sendFile(target, 262145);
+      const failure = await retry().then(() => null, error => error.code);
+      t.release();
+      const interrupted = await t.result;
+      if (failure === 'busy') await retry();
+      const samples = [];
+      for (let batch = 0; batch < 25; batch++) {
+        await Promise.all(Array.from({length: 8}, async (_, index) => {
+          const value = batch * 8 + index;
+          const before = performance.now();
+          if (await t.room.request('echo', value, {target}) !== value) throw Error('Wrong reply');
+          samples.push(performance.now() - before);
+        }));
+      }
+      return {failure, interrupted, samples, queued: (await t.room.stats(target)).queuedBytes};
+    }, bId);
+    expect(result.interrupted).toBe('transfer-interrupted');
+    expect([null, 'busy']).toContain(result.failure);
+    expect(result.queued).toBe(0);
+    expect(await b.page.evaluate(() => window.networkTest.received.map(file => file.size))).toEqual([262145]);
+    if (round) {
+      if (result.failure) blocked++;
+      latencies.push(...result.samples);
+    }
+  }
+  const p95 = values => values.sort((a, b) => a - b)[Math.ceil(values.length * 0.95) - 1];
+  console.log({rounds: recovery.length, blocked, requests: latencies.length, rpcP95Ms: p95(latencies),
+    rejoinP95Ms: p95(recovery), elapsedMs: performance.now() - start});
+  expect(blocked).toBe(0);
+  expect(fixture.errors).toEqual([]);
+});

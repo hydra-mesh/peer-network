@@ -112,7 +112,7 @@ function peerMetrics(id: string) {
 }
 
 function updateControls() {
-  const hasPeers = Boolean(room?.peers.length);
+  const hasPeers = room?.peers.some(peer => peer.state === 'connected') ?? false;
   const canJoin = rtcAvailable && !room && !joining;
   buttons.join.disabled = !canJoin;
   buttons.create.disabled = !canJoin;
@@ -296,6 +296,10 @@ function subscribe(current: Room) {
       if (type === 'left' || type === 'reconnecting') {
         record.route = 'unknown';
         record.reportedRttMs = null;
+      }
+      if (type === 'left') {
+        pcmTracks.delete(peer.peerId);
+        if (!current.peers.length) stopAudio?.();
         remoteAudio.get(peer.peerId)?.remove();
         remoteAudio.delete(peer.peerId);
       }
@@ -497,9 +501,9 @@ async function shareAudio(microphone: boolean) {
     } else {
       ({ track, stop: stopSource } = await makeTestTrack());
     }
-    if (!track || room !== current) return;
+    if (!track || room !== current || !current.peers.some(peer => peer.state === 'connected')) return;
     removeTrack = await current.addAudioTrack(track, { metadata: { source: microphone ? 'microphone' : 'test-tone' } });
-    if (room !== current) return;
+    if (room !== current || !current.peers.length) return;
     const source = track;
     stopAudio = () => {
       removeTrack?.();

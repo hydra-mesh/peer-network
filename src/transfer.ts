@@ -24,7 +24,7 @@ type Incoming = {
 
 export class Transfers {
   private incoming = new Map<string, Incoming>()
-  private outgoing = new Set<string>()
+  private outgoing = new Map<string, AbortController>()
   private accept?: OfferHandler
 
   constructor(private readonly action: RequestAction<Payload, Json>, private readonly signal: AbortSignal) {
@@ -46,13 +46,16 @@ export class Transfers {
     }
   }
 
+  /** Report failure without letting a sink exception mask the transport error. */
+  private abortSink(sink: TransferSink, error: Error) {
+    void Promise.resolve().then(() => sink.abort?.(error)).catch(() => {})
+  }
+
   private finish(peer: string, transfer: Incoming, error?: Error) {
     if (this.incoming.get(peer) !== transfer) return
     this.incoming.delete(peer)
     clearTimeout(transfer.timer)
-    if (error && transfer.sink?.abort) {
-      void Promise.resolve().then(() => transfer.sink?.abort?.(error)).catch(() => {})
-    }
+    if (error && transfer.sink) this.abortSink(transfer.sink, error)
   }
 
   private arm(peer: string, transfer: Incoming) {
@@ -124,7 +127,15 @@ export class Transfers {
         return current.offset
       }
       if (op === 'end' && current.offset === current.size && data === bytesToHex(current.hash.digest())) {
-        await sink.close()
+        // Once verified, only the publisher can decide whether staging failed.
+        // Expiry or disconnect may release the slot while close is pending.
+        current.sink = undefined
+        try {
+          await sink.close()
+        } catch (error) {
+          this.abortSink(sink, new NetworkError('transfer-interrupted', 'Could not publish transfer'))
+          throw error
+        }
         this.finish(peer, current)
         return current.offset
       }
@@ -137,13 +148,18 @@ export class Transfers {
     }
   }
 
+  /** Release both directions before the same peer ID can be reused. */
   disconnect(peer: string) {
+    const sender = this.outgoing.get(peer)
+    this.outgoing.delete(peer)
+    sender?.abort()
     const transfer = this.incoming.get(peer)
     if (transfer) this.finish(peer, transfer, new NetworkError('transfer-interrupted', 'Peer disconnected. Restart required.'))
   }
 
   close() {
     this.accept = undefined
+    for (const peer of this.outgoing.keys()) this.disconnect(peer)
     for (const peer of this.incoming.keys()) this.disconnect(peer)
   }
 
@@ -156,13 +172,14 @@ export class Transfers {
     if (this.outgoing.has(target) || this.outgoing.size >= maxTransfers) {
       throw new NetworkError('busy', 'Sender is busy')
     }
-    const lifetime = AbortSignal.any([this.signal, ...(options.signal ? [options.signal] : [])])
+    const sender = new AbortController()
+    const lifetime = AbortSignal.any([sender.signal, this.signal, ...(options.signal ? [options.signal] : [])])
     assertActive(lifetime)
     const id = crypto.randomUUID()
     const command = (metadata: Record<string, Json>, data: Payload = null) =>
       this.action.request(data, {target, timeoutMs: idleMs, signal: lifetime, metadata: {...metadata, id}})
 
-    this.outgoing.add(target)
+    this.outgoing.set(target, sender)
     try {
       if (await command({op: 'begin', name, size, probe}) !== 0) throw new Error('Invalid begin acknowledgement')
       onProgress?.(0, size)
@@ -180,14 +197,14 @@ export class Transfers {
       }
       if (await command({op: 'end'}, bytesToHex(hash.digest())) !== size) throw new Error('Invalid end acknowledgement')
     } catch {
-      if (!this.signal.aborted) {
+      if (!this.signal.aborted && !sender.signal.aborted) {
         void this.action.request(null, {
           target, timeoutMs: 2000, signal: this.signal, metadata: {op: 'cancel', id}
         }).catch(() => {})
       }
       throw new NetworkError('transfer-interrupted', 'Transfer did not receive verified completion. Restart required.')
     } finally {
-      this.outgoing.delete(target)
+      if (this.outgoing.get(target) === sender) this.outgoing.delete(target)
     }
   }
 }

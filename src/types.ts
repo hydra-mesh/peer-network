@@ -45,6 +45,7 @@ export interface Request<T extends Payload = Payload> extends Message<T> {
 export interface FileSource {
   name: string
   size: number
+  /** Return exactly length bytes. Release any caller-owned I/O on interruption. */
   read(offset: number, length: number): Uint8Array | Promise<Uint8Array>
 }
 export interface TransferOffer {
@@ -54,8 +55,11 @@ export interface TransferOffer {
   size: number
 }
 export interface TransferSink {
+  /** Stage the next chunk at the given byte offset. */
   write(chunk: Uint8Array, offset: number): void | Promise<void>
+  /** Publish verified data. A lost acknowledgement can still leave the sender uncertain. */
   close(): void | Promise<void>
+  /** Discard staging on interruption or failed publication. */
   abort?(error: Error): void | Promise<void>
 }
 export interface TransferOptions {

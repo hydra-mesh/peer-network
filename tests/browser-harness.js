@@ -1,6 +1,6 @@
 import {joinRoom} from '@hydra-mesh/peer-network';
 
-const channels = new Set();
+const channels = new Map();
 const hostMdns = /(\s)[^\s]+\.local( \d+ typ host\b)/g;
 const localAddress = address => window.peerNetworkTestLoopbackIce
   ? address.replace(hostMdns, (_, space, rest) => `${space}127.0.0.1${rest}`)
@@ -31,7 +31,7 @@ class ObservedRTC extends RTCPeerConnection {
   }
 
   observe(channel) {
-    channels.add(channel);
+    channels.set(channel, this);
     channel.addEventListener('close', () => channels.delete(channel), {once: true});
   }
 }
@@ -42,21 +42,27 @@ const bytesAt = (offset, length) =>
   Uint8Array.from({length}, (_, index) => sample(offset + index));
 
 const harness = window.networkTest = {
+  resetRound() {
+    this.events = [];
+    this.messages = [];
+    this.audio = new Map();
+    this.streams = [];
+    this.receivers = [];
+    this.received = [];
+    this.aborted = [];
+    this.written = this.streamDelay = 0;
+  },
+
   async join(options) {
     const room = this.room = await joinRoom({
       iceServers: [],
       rtcPolyfill: ObservedRTC,
       ...options,
     });
-    this.events = [];
-    this.messages = [];
-    this.audio = new Map();
-    this.streams = [];
-    this.received = [];
-    this.aborted = [];
-    this.written = 0;
+    this.resetRound();
+    this.pending = 0;
     this.errors = [];
-    room.onPeer(({type, peer}) => this.events.push({type, peerId: peer.peerId}));
+    room.onPeer(({type, peer}) => this.events.push({type, peerId: peer.peerId, count: room.peers.length}));
     room.onError(error => this.errors.push({message: error.message, code: error.code}));
     room.onMessage(({peerId, topic, data}) => {
       if (topic === 'pipeline' && this.nextPipelinePeer) {
@@ -77,6 +83,7 @@ const harness = window.networkTest = {
     });
     room.onAudioStream(({peerId, stream, metadata}) => {
       this.streams.push({peerId, stream, metadata});
+      this.receivers.push(...stream.getAudioTracks());
     });
     room.onTransfer(({id, name, size}) => {
       let written = 0;
@@ -100,7 +107,13 @@ const harness = window.networkTest = {
       await delay(800);
       return data;
     });
-    room.handleRequest('blackhole', () => new Promise(() => {}));
+    room.handleRequest('blackhole', ({signal}) => new Promise(resolve => {
+      this.pending++;
+      signal.addEventListener('abort', () => {
+        this.pending--;
+        resolve(null);
+      }, {once: true});
+    }));
     return room.peerId;
   },
 
@@ -109,13 +122,20 @@ const harness = window.networkTest = {
   },
 
   dropConnections() {
-    for (const channel of channels) if (channel.readyState === 'open') channel.close();
+    for (const channel of channels.keys()) if (channel.readyState === 'open') channel.close();
   },
 
   async leave() {
     await this.room.leave();
+    await this.stopTrack();
+  },
+
+  async stopTrack() {
+    this.removeTrack?.();
+    this.track?.stop();
     this.oscillator?.stop();
     await this.audioContext?.close();
+    this.audioContext = this.oscillator = this.track = this.removeTrack = undefined;
   },
 
   async sendFrames(count) {
@@ -134,17 +154,31 @@ const harness = window.networkTest = {
     return pairs;
   },
 
-  async sendTrack(target) {
-    this.audioContext = new AudioContext();
-    const destination = this.audioContext.createMediaStreamDestination();
-    this.oscillator = this.audioContext.createOscillator();
-    this.oscillator.connect(destination);
-    this.oscillator.start();
-    await this.audioContext.resume();
-    await this.room.addAudioTrack(destination.stream.getAudioTracks()[0], {
+  async sendTrack(target, checkDuplicate = false) {
+    if (!this.track && this.fakeMicrophone) {
+      this.track = (await navigator.mediaDevices.getUserMedia({audio: true})).getAudioTracks()[0];
+    }
+    if (!this.track) {
+      this.audioContext = new AudioContext();
+      const destination = this.audioContext.createMediaStreamDestination();
+      this.oscillator = this.audioContext.createOscillator();
+      this.oscillator.connect(destination);
+      this.oscillator.start();
+      await this.audioContext.resume();
+      this.track = destination.stream.getAudioTracks()[0];
+    }
+    const previous = this.removeTrack;
+    this.removeTrack = await this.room.addAudioTrack(this.track, {
       target,
       metadata: {source: 'synthetic'},
     });
+    previous?.();
+    if (checkDuplicate) {
+      const duplicate = await this.room.addAudioTrack(this.track, {target})
+        .then(() => 'unexpected success', error => error.code);
+      const senders = [...channels.values()].flatMap(pc => pc.getSenders());
+      return {duplicate, attached: senders.filter(s => s.track === this.track).length};
+    }
   },
 
   sendFile(target, size, signal, name = 'synthetic.bin') {

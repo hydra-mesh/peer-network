@@ -19,21 +19,37 @@ export interface Room {
   readonly peerId: string
   readonly userId: string
   readonly peers: readonly Peer[]
+  /** Observe presence changes until unsubscribed or the room closes. */
   onPeer(listener: (event: PeerEvent) => void): Unsubscribe
+  /** Observe transport and listener errors. */
   onError(listener: (error: NetworkError) => void): Unsubscribe
+  /** Receive admitted messages from remote peers. */
   onMessage(listener: (message: Message) => void): Unsubscribe
+  /** Submit locally to connected recipients without waiting for delivery. */
   send(topic: string, data: Payload, options?: SendOptions): Promise<void>
+  /** Register one handler for a topic and return its unsubscribe function. */
   handleRequest(topic: string, handler: (request: Request) => Payload | Promise<Payload>): Unsubscribe
+  /** Await one reply. A disrupted request may already have executed. */
   request<T extends Payload = Payload>(topic: string, data: Payload, options: RequestOptions): Promise<T>
+  /** Accept incoming offers with a staged sink, or decline by returning undefined. */
   onTransfer(accept: (offer: TransferOffer) => TransferSink | undefined | Promise<TransferSink | undefined>): Unsubscribe
+  /** Send from offset zero and await verified completion. */
   sendFile(source: FileSource, options: TransferOptions): Promise<void>
+  /** Receive timestamped PCM16 frames. */
   onAudioFrame(listener: (frame: ReceivedAudioFrame) => void): Unsubscribe
+  /** Submit one PCM16 frame to connected recipients. */
   sendAudioFrame(frame: AudioFrame, options?: SendOptions): Promise<void>
+  /** Observe remote WebRTC audio streams. */
   onAudioStream(listener: (stream: ReceivedAudioStream) => void): Unsubscribe
+  /** Publish to current connections. Unsubscribe to detach, then stop your own track. */
   addAudioTrack(track: MediaStreamTrack, options?: Omit<SendOptions, 'signal'> & {metadata?: Json}): Promise<Unsubscribe>
+  /** Measure application round-trip time in milliseconds. */
   ping(peerId: string): Promise<number>
+  /** Read route, reported RTT and local queue usage. */
   stats(peerId: string): Promise<NetworkStats>
+  /** Measure verified application goodput with a bounded transfer. */
   probe(peerId: string, options?: ProbeOptions): Promise<ProbeResult>
+  /** Release this endpoint and its subscriptions before joining again. */
   leave(): Promise<void>
 }
 
@@ -50,9 +66,11 @@ const validFrame = (data: Uint8Array, timestamp: unknown, sampleRate: unknown, c
 
 class Listeners<T> {
   private listeners = new Set<(value: T) => void>()
+  private closed = false
   constructor(private readonly onError: (error: unknown) => void) {}
 
   subscribe(listener: (value: T) => void): Unsubscribe {
+    if (this.closed) return () => {}
     this.listeners.add(listener)
     return () => this.listeners.delete(listener)
   }
@@ -68,6 +86,7 @@ class Listeners<T> {
   }
 
   clear() {
+    this.closed = true
     this.listeners.clear()
   }
 }
@@ -98,7 +117,7 @@ function toRequestError(error: unknown): NetworkError {
   return new NetworkError('indeterminate', 'Request completion is unknown. The remote handler may have run.')
 }
 
-type ObservedPeer = {peer: Peer; detach: () => void}
+type ObservedPeer = {tracks: WeakSet<MediaStreamTrack>; peer: Peer; detach: () => void}
 
 class WebRtcRoom implements Room {
   private readonly lifetime = new AbortController()
@@ -207,7 +226,7 @@ class WebRtcRoom implements Room {
       connection?.removeEventListener('iceconnectionstatechange', observeState)
       connection?.removeEventListener('connectionstatechange', observeState)
     }
-    this.observed.set(peerId, {peer, detach})
+    this.observed.set(peerId, {tracks: new WeakSet(), peer, detach})
     connection?.addEventListener('iceconnectionstatechange', observeState)
     connection?.addEventListener('connectionstatechange', observeState)
     const lastSeen = this.recent.get(peerId)
@@ -349,19 +368,29 @@ class WebRtcRoom implements Room {
     if (typeof MediaStream === 'undefined') throw new NetworkError('unsupported', 'MediaStream is unavailable')
     if (track.kind !== 'audio' || track.readyState !== 'live') throw new NetworkError('invalid', 'Expected a live audio track')
     if (options.metadata !== undefined) expectSize(options.metadata, 4096)
-    if (options.target !== undefined) this.target(options.target)
-    const target = typeof options.target === 'string' ? options.target : options.target ? [...options.target] : undefined
+    const target = this.target(options.target)
+    const recipients = typeof target === 'string' ? [target] : target
+    // A returning ID can have a new sender for the very same caller-owned track.
+    const sessions = recipients.map(id => ({id, tracks: this.observed.get(id)!.tracks}))
+    if (sessions.some(({tracks}) => tracks.has(track))) {
+      throw new NetworkError('busy', 'Track is already shared with a target peer')
+    }
     const stream = new MediaStream([track])
+    for (const {tracks} of sessions) tracks.add(track)
+    let removed = false
+    const remove = () => {
+      if (removed || this.lifetime.signal.aborted) return
+      removed = true
+      for (const {tracks} of sessions) tracks.delete(track)
+      const current = sessions.filter(({id, tracks}) => this.observed.get(id)?.tracks === tracks).map(({id}) => id)
+      if (current.length) this.transport.removeStream(stream, {target: current})
+    }
     try {
       await bounded(this.transport.addStream(stream, {target, metadata: options.metadata}), this.signal())
+      return remove
     } catch (error) {
-      this.transport.removeStream(stream, {target})
+      remove()
       throw error
-    }
-    let removed = false
-    return () => {
-      if (!removed && !this.lifetime.signal.aborted) this.transport.removeStream(stream, {target})
-      removed = true
     }
   }
 
@@ -453,6 +482,7 @@ class WebRtcRoom implements Room {
   }
 }
 
+/** Open a local endpoint, optionally waiting for an authenticated peer. */
 export async function joinRoom(options: JoinOptions): Promise<Room> {
   const {roomId, secret, signallingUrls, iceServers, rtcPolyfill, waitForPeerMs = 0} = options
   if (typeof roomId !== 'string' || roomId.trim().length === 0 || roomId.length > 256 ||
