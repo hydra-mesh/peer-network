@@ -3,6 +3,7 @@
   "compilerOptions": {
     "declaration": false,
     "noEmit": true,
+    "noUncheckedSideEffectImports": true,
     "rootDir": ".",
     "noUnusedLocals": true,
     "noUnusedParameters": true
