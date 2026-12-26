@@ -177,7 +177,10 @@ test('final digest negotiation preserves legacy acknowledgements and progress ve
     senderAction.request = (data, options) => {
       const {metadata} = options
       ops.push(metadata.op)
-      if (mode === 'legacy') delete metadata.finalDigest
+      if (mode === 'legacy') {
+        delete metadata.finalDigest
+        delete metadata.parts
+      }
       if (mode === 'corrupt' && metadata.op === 'chunk') metadata.digest = 'wrong'
       return request(data, options)
     }
@@ -195,4 +198,93 @@ test('final digest negotiation preserves legacy acknowledgements and progress ve
       deepEqual(ops, mode === 'legacy' ? ['begin', 'chunk', 'end'] : ['begin', 'chunk'])
     }
   }
+})
+
+test('delayed negotiation bounds the window and serializes reordered writes', {timeout: 5000}, async () => {
+  const {sender, receiver, senderAction} = paired()
+  const send = senderAction.request
+  const release = Promise.withResolvers()
+  let active = 0
+  let peak = 0
+  let written = 0
+  let writing = false
+  let published = false
+  const size = chunkBytes + 37
+  senderAction.request = async (data, options) => {
+    const {op, part, offset} = options.metadata
+    if (op === 'begin') await new Promise(resolve => setTimeout(resolve, 120))
+    if (op !== 'chunk') return send(data, options)
+    equal(part, true)
+    peak = Math.max(peak, ++active)
+    if (active === 16) release.resolve()
+    if (offset === 0) await release.promise
+    try {
+      return await send(data, options)
+    } finally {
+      active--
+    }
+  }
+  receiver.onTransfer(() => ({
+    async write(bytes, offset) {
+      equal(writing, false)
+      writing = true
+      await Promise.resolve()
+      equal(offset, written)
+      equal(bytes.length, Math.min(4096, size - offset))
+      equal(bytes[0], offset < chunkBytes ? 1 : 2)
+      written += bytes.length
+      writing = false
+    },
+    close() { published = true }
+  }))
+  const buffer = new Uint8Array(chunkBytes)
+  await sender.send({
+    name: 'reused', size,
+    read(offset, length) { return buffer.fill(offset ? 2 : 1).subarray(0, length) }
+  }, {target: 'receiver'})
+  deepEqual([active, peak, written, published], [0, 16, size, true])
+})
+
+test('queued parts expire on cancellation, duplicates and out-of-window offsets are refused', async () => {
+  const {receiver, senderAction, signal} = paired()
+  const events = []
+  receiver.onTransfer(() => ({
+    write() { events.push('write') }, close() { events.push('close') }, abort() { events.push('abort') }
+  }))
+  const id = crypto.randomUUID()
+  const send = (metadata, data = null) => senderAction.request(data, {signal, metadata: {id, ...metadata}})
+  await send({op: 'begin', parts: true, name: 'queued', size: chunkBytes})
+  const part = offset => send({op: 'chunk', offset, part: true}, new Uint8Array(4096))
+  const queued = part(4096)
+  for (const offset of [4096, 65536, 1]) await rejects(part(offset), {code: 'invalid'})
+  await send({op: 'cancel'})
+  await rejects(queued, {code: 'aborted'})
+  deepEqual(events, ['abort'])
+})
+
+test('resume requires opt-in, a valid prefix and the correct whole-file digest', async () => {
+  const {sender, receiver} = paired()
+  let prefix
+  const events = []
+  receiver.onTransfer(() => ({
+    prefix, write(bytes, offset) { events.push([offset, bytes.length]) },
+    close() { events.push('close') }, abort() { events.push('abort') }
+  }))
+  const send = resume => sender.send({
+    name: 'file', size: 7, read: (_, length) => new Uint8Array(length)
+  }, {target: 'receiver', resume})
+  await rejects(send('true'), {code: 'invalid'})
+  prefix = {size: 3, read: () => new Uint8Array(3)}
+  await send(false)
+  deepEqual(events.splice(0), [[0, 7], 'close'])
+  for (const size of [0, -1, 7, 9, 0.1, 4]) {
+    prefix.size = size
+    await rejects(send(true), {code: 'transfer-interrupted'})
+  }
+  deepEqual(events.splice(0), Array(6).fill('abort'))
+  prefix = {size: 3, read: () => new Uint8Array([0, 1, 0])}
+  await rejects(send(true), {code: 'transfer-interrupted'})
+  prefix.read = () => new Uint8Array(3)
+  await send(true)
+  deepEqual(events, [[3, 4], 'abort', [3, 4], 'close'])
 })

@@ -34,7 +34,7 @@ export interface Room {
   request<T extends Payload = Payload>(topic: string, data: Payload, options: RequestOptions): Promise<T>
   /** Accept incoming offers with a staged sink, or decline by returning undefined. */
   onTransfer(accept: (offer: TransferOffer) => TransferSink | undefined | Promise<TransferSink | undefined>): Unsubscribe
-  /** Send from offset zero and await verified completion. */
+  /** Send from offset zero by default, optionally reusing a staged prefix. Await verified completion. */
   sendFile(source: FileSource, options: TransferOptions): Promise<void>
   /** Receive timestamped PCM16 frames. */
   onAudioFrame(listener: (frame: ReceivedAudioFrame) => void): Unsubscribe

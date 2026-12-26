@@ -49,12 +49,16 @@ export interface FileSource {
   read(offset: number, length: number): Uint8Array | Promise<Uint8Array>
 }
 export interface TransferOffer {
+  /** The sender permits the sink to supply a previously staged prefix. */
+  canResume?: boolean
   peerId: string
   id: string
   name: string
   size: number
 }
 export interface TransferSink {
+  /** Existing immutable prefix of staged output. Only valid when canResume is true. */
+  prefix?: Pick<FileSource, 'size' | 'read'>
   /** Stage the next chunk at the given byte offset. */
   write(chunk: Uint8Array, offset: number): void | Promise<void>
   /** Publish verified data. A lost acknowledgement can still leave the sender uncertain. */
@@ -63,6 +67,8 @@ export interface TransferSink {
   abort?(error: Error): void | Promise<void>
 }
 export interface TransferOptions {
+  /** Permit a receiver with staged data to request only the remaining bytes. */
+  resume?: boolean
   target: string
   signal?: AbortSignal
   /** Report acknowledged bytes. Thrown errors or rejected promises interrupt the transfer. */

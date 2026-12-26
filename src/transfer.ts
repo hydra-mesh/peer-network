@@ -12,6 +12,9 @@ import {
 
 const idleMs = 30_000
 const maxTransfers = 4
+const partBytes = 4096
+const windowParts = 16
+const pipelineThresholdMs = 90
 type OfferHandler = (offer: TransferOffer) => TransferSink | undefined | Promise<TransferSink | undefined>
 type Incoming = {
   id: string
@@ -21,8 +24,22 @@ type Incoming = {
   sink?: TransferSink
   timer?: ReturnType<typeof setTimeout>
   busy: boolean
+  allowParts: boolean
+  block?: number
+  waiting: Map<number, () => void>
   finalDigest: boolean
   lifetime: AbortController
+}
+
+/** Re-read both local prefixes so verification still covers the entire file. */
+async function hashPrefix(hash: Incoming['hash'], source: Pick<FileSource, 'read'>, size: number, signal: AbortSignal) {
+  for (let offset = 0; offset < size; offset += chunkBytes) {
+    const length = Math.min(chunkBytes, size - offset)
+    assertActive(signal)
+    const bytes = await bounded(Promise.resolve(source.read(offset, length)), signal)
+    if (!(bytes instanceof Uint8Array) || bytes.length !== length) throw new NetworkError('invalid', 'Invalid prefix read')
+    hash.update(bytes)
+  }
 }
 
 export class Transfers {
@@ -34,7 +51,9 @@ export class Transfers {
     action.onReceive(({byteLength, metadata, kind}) => {
       if (kind === 'response') return byteLength <= 1024
       return isRecord(metadata) && (
-        metadata.op === 'chunk' ? byteLength > 0 && byteLength <= chunkBytes : byteLength <= 1024
+        metadata.op === 'chunk'
+          ? byteLength > 0 && byteLength <= (metadata.part === true ? partBytes : chunkBytes)
+          : byteLength <= 1024
       )
     }, {signal})
     action.onRequest((data, {metadata, peerId, signal}) => this.receive(peerId, metadata, data, signal), {signal})
@@ -82,14 +101,17 @@ export class Transfers {
       if (typeof name !== 'string' || name.length > 256 || !integerIn(size, 0, probe ? maxProbeBytes : maxFileBytes)) {
         throw new NetworkError('invalid', 'Invalid transfer size or name')
       }
+      const started = performance.now()
       const transfer: Incoming = {
+        allowParts: metadata.parts === true, waiting: new Map(),
         id, size, offset: 0, busy: true, hash: sha256.create(), lifetime: new AbortController(),
         finalDigest: size > 0 && metadata.finalDigest === true
       }
       this.incoming.set(peer, transfer)
       this.arm(peer, transfer)
       try {
-        const offer = probe ? {write() {}, close() {}} : this.accept?.({peerId: peer, id, name, size})
+        const canResume = !probe && metadata.resume === true
+        const offer = probe ? {write() {}, close() {}} : this.accept?.({peerId: peer, id, name, size, canResume})
         const accepted = Promise.resolve(offer).then(sink => {
           if (sink && transfer.lifetime.signal.aborted) {
             this.abortSink(sink, new NetworkError('transfer-interrupted', 'Transfer expired'))
@@ -107,7 +129,22 @@ export class Transfers {
         }
         assertActive(transfer.lifetime.signal)
         assertActive(signal)
+        const prefix = canResume ? sink.prefix : undefined
+        if (prefix !== undefined) {
+          if (!prefix || !integerIn(prefix.size, 1, size - 1) || typeof prefix.read !== 'function') {
+            throw new NetworkError('invalid', 'Invalid staged prefix')
+          }
+          transfer.offset = prefix.size
+          await hashPrefix(transfer.hash, prefix, transfer.offset, transfer.lifetime.signal)
+          assertActive(transfer.lifetime.signal)
+        }
         this.arm(peer, transfer)
+        if (transfer.allowParts || prefix) {
+          return {
+            parts: transfer.allowParts, finalDigest: transfer.finalDigest,
+            resumeFrom: transfer.offset, prepareMs: Math.round(performance.now() - started)
+          }
+        }
         return transfer.finalDigest ? {finalDigest: true} : 0
       } catch (error) {
         this.finish(peer, transfer, new NetworkError('transfer-interrupted', 'Transfer could not start'))
@@ -125,6 +162,26 @@ export class Transfers {
       this.finish(peer, current, new NetworkError('transfer-interrupted', 'Transfer cancelled'))
       return null
     }
+    // Bulk and inline actions can arrive in different orders. Keep one writer
+    // and reserve at most one waiting request per later slot in the window.
+    if (current.busy && !current.block) throw new NetworkError('busy', 'Transfer has not started')
+    if (op === 'chunk' && current.sink) {
+      const block = metadata.part === true ? partBytes : chunkBytes
+      if ((block === partBytes && !current.allowParts) || (current.block && current.block !== block)) {
+        throw new NetworkError('invalid', 'Unexpected transfer block size')
+      }
+      current.block = block
+      if (block === partBytes && metadata.offset !== current.offset) {
+        const offset = metadata.offset
+        if (!integerIn(offset, current.offset + 1, current.size - 1) ||
+          (offset - current.offset) % block || offset - current.offset >= windowParts * block ||
+          current.waiting.has(offset) || asBytes(data)?.length !== Math.min(block, current.size - offset)) {
+          throw new NetworkError('invalid', 'Invalid pipeline offset')
+        }
+        await bounded(new Promise<void>(resolve => current.waiting.set(offset, resolve)), current.lifetime.signal)
+        assertActive(current.lifetime.signal)
+      }
+    }
     if (current.busy || !current.sink) throw new NetworkError('busy', 'Transfer operation in progress')
 
     const sink = current.sink
@@ -133,7 +190,7 @@ export class Transfers {
       if (op === 'chunk') {
         const bytes = asBytes(data)
         if (!bytes || metadata.offset !== current.offset ||
-          bytes.length !== Math.min(chunkBytes, current.size - current.offset) || bytes.length === 0) {
+          bytes.length !== Math.min(current.block ?? chunkBytes, current.size - current.offset) || bytes.length === 0) {
           throw new NetworkError('invalid', 'Invalid transfer chunk')
         }
         current.hash.update(bytes)
@@ -168,6 +225,8 @@ export class Transfers {
       throw error
     } finally {
       current.busy = false
+      current.waiting.get(current.offset)?.()
+      current.waiting.delete(current.offset)
     }
   }
 
@@ -188,13 +247,17 @@ export class Transfers {
 
   async send(source: FileSource, options: TransferOptions, probe = false): Promise<void> {
     const {target, onProgress} = options
+    if (options.resume !== undefined && typeof options.resume !== 'boolean') {
+      throw new NetworkError('invalid', 'Expected a boolean resume option')
+    }
     assertSource(source, probe ? maxProbeBytes : maxFileBytes)
     const {name, size} = source
     if (this.outgoing.has(target) || this.outgoing.size >= maxTransfers) {
       throw new NetworkError('busy', 'Sender is busy')
     }
     const sender = new AbortController()
-    const lifetime = AbortSignal.any([sender.signal, this.signal, ...(options.signal ? [options.signal] : [])])
+    const failed = new AbortController()
+    const lifetime = AbortSignal.any([failed.signal, sender.signal, this.signal, ...(options.signal ? [options.signal] : [])])
     assertActive(lifetime)
     const id = crypto.randomUUID()
     const command = (metadata: Record<string, Json>, data: Payload = null) =>
@@ -212,26 +275,65 @@ export class Transfers {
     try {
       // A progress callback can still veto publication after the last write.
       const offerDigest = size > 0 && !onProgress
-      const ack = await command({op: 'begin', name, size, probe, finalDigest: offerDigest})
+      const started = performance.now()
+      const ack = await command({
+        op: 'begin', name, size, probe, finalDigest: offerDigest, resume: options.resume === true, parts: true
+      })
+      const negotiated = isRecord(ack) && ack.parts === true
+      const prepareMs = isRecord(ack) && integerIn(ack.prepareMs, 0, idleMs) ? ack.prepareMs : 0
+      // Exclude the receiver's offer handler and disk preparation from the estimate.
+      const roundTrip = performance.now() - started - prepareMs
       const finalDigest = offerDigest && isRecord(ack) && ack.finalDigest === true
-      if (!finalDigest && ack !== 0) throw new Error('Invalid begin acknowledgement')
-      if (onProgress) await report(0)
+      if (!negotiated && !finalDigest && ack !== 0) throw new Error('Invalid begin acknowledgement')
+      const start = isRecord(ack) && ack.resumeFrom !== undefined ? ack.resumeFrom : 0
+      if (!integerIn(start, 0, Math.max(0, size - 1)) || (start && !options.resume)) {
+        throw new Error('Invalid resume offset')
+      }
       const hash = sha256.create()
-      for (let offset = 0; offset < size;) {
+      if (start) await hashPrefix(hash, source, start, AbortSignal.any([lifetime, AbortSignal.timeout(idleMs)]))
+      if (onProgress) await report(start)
+      const pipeline = negotiated && size - start > 16 * 1024 && roundTrip >= pipelineThresholdMs
+      const step = pipeline ? partBytes : chunkBytes
+      const pending: Promise<void>[] = []
+      for (let offset = start; offset < size;) {
         const length = Math.min(chunkBytes, size - offset)
         const readSignal = AbortSignal.any([lifetime, AbortSignal.timeout(idleMs)])
         assertActive(readSignal)
         const chunk = await bounded(Promise.resolve(source.read(offset, length)), readSignal)
         if (!(chunk instanceof Uint8Array) || chunk.length !== length) throw new Error('Invalid source chunk length')
         hash.update(chunk)
-        const metadata: Record<string, Json> = {op: 'chunk', offset}
-        if (finalDigest && offset + length === size) metadata.digest = bytesToHex(hash.digest())
-        if (await command(metadata, chunk) !== offset + length) throw new Error('Invalid chunk acknowledgement')
+        for (let i = 0; i < length; i += step) {
+          assertActive(lifetime)
+          const end = offset + Math.min(i + step, length)
+          const metadata: Record<string, Json> = {op: 'chunk', offset: offset + i}
+          if (pipeline) metadata.part = true
+          if (finalDigest && end === size) metadata.digest = bytesToHex(hash.digest())
+          // The caller can reuse its read buffer as soon as the next range is requested.
+          const payload = pipeline ? new Uint8Array(chunk.subarray(i, i + step)) : chunk
+          if (!pipeline) {
+            if (await command(metadata, payload) !== end) throw new Error('Invalid chunk acknowledgement')
+            continue
+          }
+          const sent = command(metadata, payload).then(ack => {
+            if (ack !== end) throw new Error('Invalid chunk acknowledgement')
+          })
+          // A later rejection must also interrupt a blocked earlier read or write.
+          void sent.catch(() => failed.abort())
+          pending.push(sent)
+          if (pending.length >= windowParts) await pending.shift()
+        }
         offset += length
-        if (onProgress) await report(offset)
+        if (onProgress) {
+          if (pipeline) await Promise.all(pending)
+          pending.length = 0
+          await report(offset)
+        }
       }
+      if (pipeline) await Promise.all(pending)
+      assertActive(lifetime)
       if (!finalDigest && await command({op: 'end'}, bytesToHex(hash.digest())) !== size) throw new Error('Invalid end acknowledgement')
     } catch {
+      failed.abort()
       if (!this.signal.aborted && !sender.signal.aborted) {
         void this.action.request(null, {
           target, timeoutMs: 2000, signal: this.signal, metadata: {op: 'cancel', id}

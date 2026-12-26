@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       stress:
-        description: Include generated inputs, bursts, packet loss and RPC expiry
+        description: Include generated inputs, bursts, packet loss, RPC expiry and transfer comparisons
         type: boolean
         default: false
       endurance:
@@ -36,6 +36,10 @@ jobs:
       - run: npm run test:browser
         env:
           PEER_NETWORK_LOOPBACK_ICE: '1'
+          PEER_NETWORK_TUNING: ${{ inputs.stress && '1' || '0' }}
+          PEER_NETWORK_RESUME: ${{ inputs.stress && '1' || '0' }}
+          ROUNDS: '1'
+          PROFILES: '0:60,5:60'
           PEER_NETWORK_ENDURANCE: ${{ inputs.endurance && '1' || '0' }}
           PEER_NETWORK_TEST_1GIB: ${{ inputs.endurance && '1' || '0' }}
       - run: node tests/consumer.mjs

@@ -10,7 +10,9 @@ PEER_NETWORK_STRESS=1 PEER_NETWORK_LOOPBACK_ICE=1 npm run test:browser -- tests/
 node tests/validation-bench.mjs
 ```
 
-In **Actions → CI → Run workflow**, select **Include generated inputs, bursts, packet loss and RPC expiry**. Inspect the browser job's unit and Playwright logs. The separate endurance option runs the [recovery and 1 GiB checks](README.md). The loopback mapping is for browsers on one test host only.
+In **Actions → CI → Run workflow**, select **Include generated inputs, bursts, packet loss, RPC expiry and transfer comparisons**. Inspect the browser job's unit and Playwright logs. The separate endurance option runs the [recovery and 1 GiB checks](README.md). The loopback mapping is for browsers on one test host only.
+
+See [poor-network benchmarks](NETWORK.md) for the transfer comparison, retry and deadline experiments.
 
 ## What failed and how to reproduce it
 

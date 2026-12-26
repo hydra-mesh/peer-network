@@ -88,15 +88,18 @@ const harness = window.networkTest = {
       this.streams.push({peerId, stream, metadata});
       this.receivers.push(...stream.getAudioTracks());
     });
-    room.onTransfer(({id, name, size}) => {
-      let written = 0;
+    room.onTransfer(({id, name, size, canResume}) => {
+      const prefix = canResume && this.staged?.length ? this.staged : undefined;
+      let written = prefix?.length ?? 0;
       return {
+        prefix: prefix && {size: prefix.length, read: (offset, length) => prefix.slice(offset, offset + length)},
         write: async (bytes, offset) => {
           if (offset !== written || !bytes.every((value, index) => value === sample(offset + index))) {
             throw new Error('transfer verification failed');
           }
           if (this.pauseWrite) await this.pauseWrite();
           if (this.streamDelay) await delay(this.streamDelay);
+          if (this.stage) this.stage.set(bytes, offset);
           this.written = written += bytes.byteLength;
         },
         close: () => {
