@@ -288,3 +288,154 @@ test('resume requires opt-in, a valid prefix and the correct whole-file digest',
   await send(true)
   deepEqual(events, [[3, 4], 'abort', [3, 4], 'close'])
 })
+
+test('all four file slots are isolated and immediately reusable after cancellation', {timeout: 5000}, async () => {
+  // Distinct peers share one local sender and receiver in this loopback.
+  const forward = []
+  const controller = new AbortController()
+  let receive
+  const room = new Transfers({
+    onReceive() {},
+    onRequest(handler) { receive = handler },
+    request(data, {target, signal, metadata}) {
+      return receive(data, {peerId: target, signal, metadata})
+    }
+  }, controller.signal)
+  const retired = []
+  const completed = []
+  room.onTransfer(({peerId}) => ({
+    write() {}, close() { completed.push(peerId) }, abort() { retired.push(peerId) }
+  }))
+  const file = {name: 'next', size: 1, read: () => Uint8Array.of(0)}
+  for (let i = 0; i < 4; i++) {
+    const ready = Promise.withResolvers()
+    const result = room.send({...file, read() {
+      ready.resolve()
+      return new Promise(() => {})
+    }}, {target: String(i)}).catch(e => e.code)
+    await ready.promise
+    forward.push(result)
+  }
+  await rejects(room.send(file, {target: 'fifth'}), {code: 'busy'})
+  await rejects(receive(null, {peerId: 'fifth', signal: controller.signal, metadata: {
+    id: crypto.randomUUID(), op: 'begin', name: 'fifth', size: 0
+  }}), {code: 'busy'})
+  room.disconnect('2')
+  await room.send(file, {target: 'fifth'})
+  room.close()
+  deepEqual(await Promise.all(forward), Array(4).fill('transfer-interrupted'))
+  deepEqual(retired.sort(), ['0', '1', '2', '3'])
+  deepEqual(completed, ['fifth'])
+})
+
+test('switches at unaligned resume boundaries, drains the window and supports fixed peers', async t => {
+  let clock = 0
+  t.mock.method(performance, 'now', () => clock)
+  for (const mode of ['dynamic', 'legacy', 'slow sink', 'congested', 'bad sample', 'cancel sample']) {
+    const {sender, receiver, senderAction} = paired()
+    const original = senderAction.request
+    const frames = []
+    const events = []
+    const controller = new AbortController()
+    const start = 173
+    const size = start + 5 * chunkBytes + 1
+    let written = start
+    let samples = 0
+    receiver.onTransfer(() => ({
+      prefix: {size: start, read: () => new Uint8Array(start)},
+      write(bytes, offset) {
+        equal(offset, written)
+        written += bytes.length
+      },
+      abort() { events.push('abort') },
+      close() { events.push('close') }
+    }))
+    senderAction.request = async (data, options) => {
+      const m = options.metadata
+      if (mode === 'legacy' && m.op === 'begin') delete m.adaptive
+      if (m.op === 'sample') {
+        samples++
+        if (mode === 'bad sample') return written - 1
+        if (mode === 'cancel sample') {
+          controller.abort()
+          throw new Error('cancelled')
+        }
+        clock += mode === 'slow sink' ? 5 : 125
+      }
+      if (m.op === 'chunk') {
+        if ((m.offset - start) % chunkBytes === 0) frames.push(m.part ? 'part' : 'bulk')
+        if (mode === 'congested') clock += 2000
+        else if (mode === 'slow sink' || m.offset === start) clock += 450
+      }
+      return original(data, options)
+    }
+    const result = sender.send({name: 'offset', size, read: (_, n) => new Uint8Array(n)},
+      {target: 'receiver', resume: true, signal: controller.signal})
+    if (mode === 'cancel sample' || mode === 'bad sample') {
+      await rejects(result, {code: 'transfer-interrupted'})
+      deepEqual(events, ['abort'])
+      equal(written, start + chunkBytes)
+      continue
+    }
+    await result
+    deepEqual(events, ['close'])
+    equal(written, size)
+    deepEqual(frames, mode === 'dynamic' ? ['bulk', 'part', 'bulk', 'bulk', 'bulk', 'bulk'] : Array(6).fill('bulk'))
+    equal(samples, {legacy: 0, congested: 0, 'slow sink': 2, dynamic: 1}[mode])
+  }
+})
+
+test('interruption at every pipeline position releases all waiters and permits a fresh transfer', async t => {
+  let clock = 0
+  t.mock.method(performance, 'now', () => clock)
+  const {sender, receiver, senderAction} = paired()
+  const original = senderAction.request
+  senderAction.request = async (data, options) => {
+    const response = await original(data, options)
+    if (options.metadata.op === 'begin' || options.metadata.part) clock += 120
+    return response
+  }
+  let aborted = 0
+  let published = 0
+  let stop
+  receiver.onTransfer(() => ({
+    write(bytes, offset) {
+      if (offset === stop) throw Error('Simulated storage error')
+    },
+    close() { published++ },
+    abort() { aborted++ }
+  }))
+  const rounds = process.env.PEER_NETWORK_STRESS === '1' ? 128 : 16
+  const send = size => sender.send({name: 'file', size, read: (_, n) => new Uint8Array(n)}, {target: 'receiver'})
+  for (let n = 0; n < rounds; n++) {
+    stop = n * 4096
+    await rejects(send(2 * chunkBytes), {code: 'transfer-interrupted'})
+    stop = -1
+    await send(17)
+    deepEqual([aborted, published], [n + 1, n + 1])
+  }
+})
+
+test('mode changes cannot overtake active, queued or partially written ranges', async () => {
+  const {receiver, senderAction, signal} = paired()
+  const id = crypto.randomUUID()
+  const write = Promise.withResolvers()
+  let writes = 0
+  receiver.onTransfer(() => ({
+    write() { writes++; return write.promise },
+    close() { throw Error('Partial data must never be published') }
+  }))
+  const send = (metadata, data = null) => senderAction.request(data, {signal, metadata: {id, ...metadata}})
+  await send({op: 'begin', parts: true, adaptive: true, name: 'reorder', size: chunkBytes * 3})
+  const queued = send({op: 'chunk', part: true, offset: 4096}, new Uint8Array(4096))
+  const bulk = offset => send({op: 'chunk', offset}, new Uint8Array(chunkBytes))
+  await rejects(bulk(0), {code: 'invalid'})
+  const first = send({op: 'chunk', part: true, offset: 0}, new Uint8Array(4096))
+  await rejects(bulk(0), {code: 'invalid'})
+  await rejects(send({op: 'sample'}), {code: 'invalid'})
+  write.resolve()
+  deepEqual(await Promise.all([first, queued]), [4096, 8192])
+  await rejects(bulk(8192), {code: 'invalid'})
+  equal(writes, 2)
+  await send({op: 'cancel'})
+})

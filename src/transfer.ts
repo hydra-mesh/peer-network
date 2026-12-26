@@ -15,6 +15,12 @@ const maxTransfers = 4
 const partBytes = 4096
 const windowParts = 16
 const pipelineThresholdMs = 90
+const minPipelineBytes = 16 * 1024
+const slowRangeMs = 350
+// A 256 KiB range below 128 KiB/s already shows substantial backpressure.
+// Avoid adding requests when throughput, rather than RTT, is the likely limit.
+const congestedRangeMs = 2000
+const fastPartMs = 40
 type OfferHandler = (offer: TransferOffer) => TransferSink | undefined | Promise<TransferSink | undefined>
 type Incoming = {
   id: string
@@ -24,6 +30,8 @@ type Incoming = {
   sink?: TransferSink
   timer?: ReturnType<typeof setTimeout>
   busy: boolean
+  adaptive: boolean
+  start: number
   allowParts: boolean
   block?: number
   waiting: Map<number, () => void>
@@ -103,6 +111,7 @@ export class Transfers {
       }
       const started = performance.now()
       const transfer: Incoming = {
+        adaptive: metadata.parts === true && metadata.adaptive === true, start: 0,
         allowParts: metadata.parts === true, waiting: new Map(),
         id, size, offset: 0, busy: true, hash: sha256.create(), lifetime: new AbortController(),
         finalDigest: size > 0 && metadata.finalDigest === true
@@ -134,14 +143,15 @@ export class Transfers {
           if (!prefix || !integerIn(prefix.size, 1, size - 1) || typeof prefix.read !== 'function') {
             throw new NetworkError('invalid', 'Invalid staged prefix')
           }
-          transfer.offset = prefix.size
+          transfer.start = prefix.size
+          transfer.offset = transfer.start
           await hashPrefix(transfer.hash, prefix, transfer.offset, transfer.lifetime.signal)
           assertActive(transfer.lifetime.signal)
         }
         this.arm(peer, transfer)
         if (transfer.allowParts || prefix) {
           return {
-            parts: transfer.allowParts, finalDigest: transfer.finalDigest,
+            adaptive: transfer.adaptive, parts: transfer.allowParts, finalDigest: transfer.finalDigest,
             resumeFrom: transfer.offset, prepareMs: Math.round(performance.now() - started)
           }
         }
@@ -165,9 +175,19 @@ export class Transfers {
     // Bulk and inline actions can arrive in different orders. Keep one writer
     // and reserve at most one waiting request per later slot in the window.
     if (current.busy && !current.block) throw new NetworkError('busy', 'Transfer has not started')
+    if (op === 'sample') {
+      if (!current.adaptive || current.busy || current.waiting.size || !current.sink) {
+        throw new NetworkError('invalid', 'Unexpected transfer sample')
+      }
+      return current.offset
+    }
     if (op === 'chunk' && current.sink) {
       const block = metadata.part === true ? partBytes : chunkBytes
-      if ((block === partBytes && !current.allowParts) || (current.block && current.block !== block)) {
+      // Block size changes require a drained window at a source range boundary.
+      // A resumed transfer may have started at an unaligned file offset.
+      const changing = current.block && current.block !== block
+      if ((block === partBytes && !current.allowParts) || (changing && (!current.adaptive || current.busy ||
+          current.waiting.size || (current.offset - current.start) % chunkBytes !== 0))) {
         throw new NetworkError('invalid', 'Unexpected transfer block size')
       }
       current.block = block
@@ -277,7 +297,7 @@ export class Transfers {
       const offerDigest = size > 0 && !onProgress
       const started = performance.now()
       const ack = await command({
-        op: 'begin', name, size, probe, finalDigest: offerDigest, resume: options.resume === true, parts: true
+        op: 'begin', name, size, probe, finalDigest: offerDigest, resume: options.resume === true, parts: true, adaptive: true
       })
       const negotiated = isRecord(ack) && ack.parts === true
       const prepareMs = isRecord(ack) && integerIn(ack.prepareMs, 0, idleMs) ? ack.prepareMs : 0
@@ -292,8 +312,9 @@ export class Transfers {
       const hash = sha256.create()
       if (start) await hashPrefix(hash, source, start, AbortSignal.any([lifetime, AbortSignal.timeout(idleMs)]))
       if (onProgress) await report(start)
-      const pipeline = negotiated && size - start > 16 * 1024 && roundTrip >= pipelineThresholdMs
-      const step = pipeline ? partBytes : chunkBytes
+      const adaptive = negotiated && isRecord(ack) && ack.adaptive === true
+      let pipeline = negotiated && size - start > minPipelineBytes && roundTrip >= pipelineThresholdMs
+      let cooldown = 0
       const pending: Promise<void>[] = []
       for (let offset = start; offset < size;) {
         const length = Math.min(chunkBytes, size - offset)
@@ -302,6 +323,9 @@ export class Transfers {
         const chunk = await bounded(Promise.resolve(source.read(offset, length)), readSignal)
         if (!(chunk instanceof Uint8Array) || chunk.length !== length) throw new Error('Invalid source chunk length')
         hash.update(chunk)
+        const step = pipeline ? partBytes : chunkBytes
+        const rangeStart = performance.now()
+        let fast = 0
         for (let i = 0; i < length; i += step) {
           assertActive(lifetime)
           const end = offset + Math.min(i + step, length)
@@ -314,7 +338,9 @@ export class Transfers {
             if (await command(metadata, payload) !== end) throw new Error('Invalid chunk acknowledgement')
             continue
           }
+          const sentAt = performance.now()
           const sent = command(metadata, payload).then(ack => {
+            if (performance.now() - sentAt < fastPartMs) fast++
             if (ack !== end) throw new Error('Invalid chunk acknowledgement')
           })
           // A later rejection must also interrupt a blocked earlier read or write.
@@ -323,11 +349,29 @@ export class Transfers {
           if (pending.length >= windowParts) await pending.shift()
         }
         offset += length
-        if (onProgress) {
-          if (pipeline) await Promise.all(pending)
+        const canSwitch = adaptive && size - offset > minPipelineBytes
+        // Require a window of fast replies and a lower exit threshold to avoid
+        // oscillating near the entry threshold. Drain before changing framing.
+        const switchBack = canSwitch && pipeline && fast >= windowParts
+        if (pipeline && (onProgress || switchBack)) {
+          await Promise.all(pending)
           pending.length = 0
-          await report(offset)
         }
+        if (switchBack) {
+          pipeline = false
+        } else if (canSwitch && !pipeline) {
+          const elapsed = performance.now() - rangeStart
+          if (cooldown > 0) cooldown--
+          else if (elapsed >= slowRangeMs && elapsed < congestedRangeMs) {
+            // A slow range can also mean slow storage. Time a small reply before
+            // switching, with at most one sample per three slow serial ranges.
+            const sentAt = performance.now()
+            if (await command({op: 'sample'}) !== offset) throw new Error('Invalid sample acknowledgement')
+            pipeline = performance.now() - sentAt >= pipelineThresholdMs
+            if (!pipeline) cooldown = 2
+          }
+        }
+        if (onProgress) await report(offset)
       }
       if (pipeline) await Promise.all(pending)
       assertActive(lifetime)

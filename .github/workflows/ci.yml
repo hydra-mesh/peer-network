@@ -38,6 +38,8 @@ jobs:
           PEER_NETWORK_LOOPBACK_ICE: '1'
           PEER_NETWORK_TUNING: ${{ inputs.stress && '1' || '0' }}
           PEER_NETWORK_RESUME: ${{ inputs.stress && '1' || '0' }}
+          PEER_NETWORK_VARIABLE: ${{ inputs.stress && 'delay,loss' || '' }}
+          REPEATS: '1'
           ROUNDS: '1'
           PROFILES: '0:60,5:60'
           PEER_NETWORK_ENDURANCE: ${{ inputs.endurance && '1' || '0' }}

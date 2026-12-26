@@ -1,5 +1,7 @@
 # File transfers on impaired WebRTC links
 
+See [mid-transfer adaptation and stress tests](VARIABLE.md) for the subsequent comparison against this initial mode selection.
+
 ## Decision
 
 Keep a bounded pipeline for high round trips and an explicit retry from staged bytes. Leave RPC deadlines and scheduling unchanged. In these tests the biggest repeatable gain on lossy links came from avoiding retransmission of already staged bytes. There is no general speedup for arbitrary packet loss.
