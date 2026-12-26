@@ -60,9 +60,9 @@ const secret = Array.from(crypto.getRandomValues(new Uint8Array(24)),
 
 Catch `NetworkError` and branch on `code`. Invalid arguments such as `target: null`, detached buffers and non-function handlers fail with `invalid`. To broadcast, omit the target. Use binary payloads at the top level and plain JSON inside objects. A listener that throws or rejects reports `rejected` through `onError`. A subscription added inside a callback starts with the next event.
 
-When the outgoing queue is full, `busy` means the operation was refused locally. Wait for in-flight work to finish before retrying. A remote handler failure can return `rejected`. A caller deadline limits waiting and leaves execution uncertain. Handlers should observe their own `signal` and use bounded I/O. All 16 handler slots can remain occupied for up to 60 seconds after execution starts.
+When the outgoing queue is full, `busy` means the operation was refused locally. Wait for in-flight work to finish before retrying. A remote handler failure can return `rejected`. A caller deadline limits waiting and leaves execution uncertain. The receiver starts its own timer when the handler begins, using the requested duration (default 10 seconds, maximum 60 seconds). Older peers may use 60 seconds. Explicit cancellation after submission sends a best-effort notice. Handlers should observe their `signal` and use bounded I/O. Releasing a handler slot cannot undo side effects.
 
-A file reader must return exactly the requested number of bytes. Progress callbacks run after acknowledgement. If they return a promise, the sender waits for it within the transfer deadline. A throw or rejection interrupts the transfer with `transfer-interrupted`. Keep callbacks short and release caller-owned resources on failure.
+A file reader must return exactly the requested number of bytes. Progress callbacks run after acknowledgement. If they return a promise, the sender waits for it within the transfer deadline. A throw or rejection interrupts the transfer with `transfer-interrupted`. Keep callbacks short and release caller-owned resources on failure. A cancelled write can still finish after a retry begins. Use separate staging per transfer ID and cancel pending storage operations in `abort`.
 
 ## Signalling and Node.js
 

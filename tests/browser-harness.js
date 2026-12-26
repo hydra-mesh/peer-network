@@ -95,6 +95,7 @@ const harness = window.networkTest = {
           if (offset !== written || !bytes.every((value, index) => value === sample(offset + index))) {
             throw new Error('transfer verification failed');
           }
+          if (this.pauseWrite) await this.pauseWrite();
           if (this.streamDelay) await delay(this.streamDelay);
           this.written = written += bytes.byteLength;
         },

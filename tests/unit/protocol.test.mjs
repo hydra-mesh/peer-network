@@ -161,3 +161,38 @@ test('file I/O failures settle, cancel staging and release both slots for reuse'
   sender.close()
   receiver.close()
 })
+
+test('final digest negotiation preserves legacy acknowledgements and progress veto', async () => {
+  for (const mode of ['combined', 'legacy', 'progress', 'corrupt']) {
+    const {sender, receiver, senderAction} = paired()
+    let closed = 0
+    let aborted = 0
+    receiver.onTransfer(() => ({
+      write() {},
+      close() { closed++ },
+      abort() { aborted++ }
+    }))
+    const ops = []
+    const request = senderAction.request
+    senderAction.request = (data, options) => {
+      const {metadata} = options
+      ops.push(metadata.op)
+      if (mode === 'legacy') delete metadata.finalDigest
+      if (mode === 'corrupt' && metadata.op === 'chunk') metadata.digest = 'wrong'
+      return request(data, options)
+    }
+    const result = sender.send({name: 'file', size: 2, read: () => new Uint8Array(2)}, {
+      target: 'receiver',
+      onProgress: mode === 'progress' ? n => { if (n === 2) throw Error('veto') } : undefined
+    })
+    if (mode === 'progress' || mode === 'corrupt') {
+      await rejects(result, {code: 'transfer-interrupted'})
+      deepEqual([closed, aborted], [0, 1])
+      deepEqual(ops, ['begin', 'chunk', 'cancel'])
+    } else {
+      await result
+      deepEqual([closed, aborted], [1, 0])
+      deepEqual(ops, mode === 'legacy' ? ['begin', 'chunk', 'end'] : ['begin', 'chunk'])
+    }
+  }
+})

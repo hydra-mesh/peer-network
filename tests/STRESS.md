@@ -32,7 +32,7 @@ PEER_NETWORK_STRESS=1 npm run test:browser -- -g 'outgoing pressure' --repeat-ea
 - **Two live pages.** An explicit null target previously delivered a broadcast. A fake audio track leaked a native exception. A handler returning a Map could silently reply with an empty object. A listener that unsubscribed and registered itself again ran ten times for one message before the test stopped it. A rejecting progress function produced two unhandled rejections and the receiver published the file. The regression checks exact messages, callback counts, errors and published files, then verifies a new RPC and transfer.
 - **Storage and callbacks.** The unit loopback rejects invalid sources before offering them. Failed acceptance, missing sink methods, read/write failures, failing cleanup, failed progress and cancellation during stalled progress must all leave the next transfer usable.
 - **Valid inputs.** Seed `0xcafe` exercises 1,000 pairs of JSON and binary echo calls per browser pairing. Compare every byte, including views with nonzero offsets, lengths 0, 1, 16 KiB ± 1, 16 KiB, 128 KiB − 1 and 128 KiB. Chromium initiates each pairing with Chromium, Firefox or Playwright WebKit.
-- **RPC exhaustion.** Occupy all 16 handlers. The next request is rejected. Reload the receiving page while requests are pending, require all 16 outcomes to be indeterminate and verify a fresh echo with the replacement ID. In a separate run keep the connection open. Callers give up after 1 s, but handler signals abort independently after about 60 s. Verify queue drain and a fresh echo.
+- **RPC exhaustion.** Occupy all 16 handlers. The next request is rejected. Reload the receiving page while requests are pending, require all 16 outcomes to be indeterminate and verify a fresh echo with the replacement ID. In a separate run keep the connection open. On `5f728c4` callers gave up after 1 s while handlers remained occupied for about 60 s. Current peers use the requested duration from handler start. Verify queue drain and a fresh echo.
 
 ## Missing ICE updates
 
@@ -68,3 +68,25 @@ Chromium DevTools applies a global WebRTC rule on one page. After establishing a
 | Restored | 225 / 0 | 13.5 ms | 38 ms |
 
 Loss and latency change together. Reliable delivery can cost seconds under these conditions. A final 100% blackout must expire a 500 ms RPC as `indeterminate`. Restoring the link must allow another echo and verified file. The test only changes the browser fixture and leaves host networking untouched.
+
+## Cancellation and transfer latency follow-up
+
+Use the same Chromium host and the commands below for each checkout. For the baseline, create a worktree at `5f728c4`, copy the current `tests/stress.spec.mjs` and `tests/browser-harness.js` into its tests directory and run `npm ci`. The deadline, nested leave and stalled-write regressions are expected to fail there.
+
+```sh
+export PEER_NETWORK_LOOPBACK_ICE=1 PEER_NETWORK_STRESS=1
+npm run test:browser -- -g 'remote handler slots|blocked storage|never settle|leave called' --repeat-each=3
+npm run test:browser -- -g 'sequential small|under packet loss' --repeat-each=3
+```
+
+- **Remote work.** With a 1 s caller timeout, all 16 slots were reusable after 1.03–1.04 s locally, including the follow-up echo. Each extended run also issues 25 batches of 16 requests with 60 s deadlines. Cancel alternating requests, check eight are still live, echo, cancel the rest and echo again.
+- **Stalled writes.** Previously, 63 cancelled writes retained 63 Trystero requests. The 64th write occupied the last slot and its cancellation could no longer enter. Three runs now each cancel 70 permanently blocked writes, count 70 sink aborts and publish only the final retry. This checks transport capacity. Applications remain responsible for stopping external I/O.
+- **Isolation.** In each of 20 rounds a paused write keeps one destination busy. A second send to it must fail locally. Two echoes and a verified 262,145-byte transfer to the other peer must succeed. Cancel the write and publish a fresh file before releasing the stale write. Only the retry may appear at the slow receiver.
+- **Shutdown.** Calling `leave()` from the handler abort listener previously initiated another close. Both calls now return the same promise and the interrupted remote call settles as `indeterminate`.
+- **Compatibility.** A local pair of Chromium pages using the current build and the build from `5f728c4` exchanged an echo and files of 0, 1, 4,096 and 262,145 bytes in both directions. Unit tests cover the numeric acknowledgement fallback, a corrupt final digest and a progress callback that vetoes the last write.
+
+### Timing observations
+
+Local Linux, Node 24.22.3 and Chromium 161.0.8219.4. The small-file case sets 50 ms latency on one endpoint with no configured loss, discards one warm-up, then times 20 sequential 4 KiB files per run. Each receiver validates contents, order and publication. The median of three run medians fell from 312 ms to 209 ms (33%). Without a progress callback the final chunk and digest share a request, saving one round trip. Empty files, progress callbacks and legacy peers retain separate completion.
+
+The initial optimization experiment also repeated the packet-loss case three times per build. At 1% / 10 ms the median file time went from 804 to 754 ms. At 5% / 25 ms it went from 2.30 to 2.97 s (ranges 2.11–2.94 and 2.30–3.32 s). Those small, noisy samples do not establish an improvement under loss. The change removes a protocol exchange but leaves SCTP retransmissions in place. All runs verified delivery and recovery after blackout.

@@ -21,6 +21,8 @@ type Incoming = {
   sink?: TransferSink
   timer?: ReturnType<typeof setTimeout>
   busy: boolean
+  finalDigest: boolean
+  lifetime: AbortController
 }
 
 export class Transfers {
@@ -57,6 +59,7 @@ export class Transfers {
     if (this.incoming.get(peer) !== transfer) return
     this.incoming.delete(peer)
     clearTimeout(transfer.timer)
+    if (error) transfer.lifetime.abort()
     if (error && transfer.sink) this.abortSink(transfer.sink, error)
   }
 
@@ -79,25 +82,33 @@ export class Transfers {
       if (typeof name !== 'string' || name.length > 256 || !integerIn(size, 0, probe ? maxProbeBytes : maxFileBytes)) {
         throw new NetworkError('invalid', 'Invalid transfer size or name')
       }
-      const transfer: Incoming = {id, size, offset: 0, busy: true, hash: sha256.create()}
+      const transfer: Incoming = {
+        id, size, offset: 0, busy: true, hash: sha256.create(), lifetime: new AbortController(),
+        finalDigest: size > 0 && metadata.finalDigest === true
+      }
       this.incoming.set(peer, transfer)
       this.arm(peer, transfer)
       try {
-        const sink = probe ? {write() {}, close() {}} : await this.accept?.({peerId: peer, id, name, size})
+        const offer = probe ? {write() {}, close() {}} : this.accept?.({peerId: peer, id, name, size})
+        const accepted = Promise.resolve(offer).then(sink => {
+          if (sink && transfer.lifetime.signal.aborted) {
+            this.abortSink(sink, new NetworkError('transfer-interrupted', 'Transfer expired'))
+            return
+          }
+          transfer.sink = sink
+          return sink
+        })
+        const sink = await bounded(accepted, transfer.lifetime.signal)
         if (!sink) throw new NetworkError('rejected', 'Transfer declined')
         if (typeof sink.write !== 'function' || typeof sink.close !== 'function' ||
           (sink.abort !== undefined && typeof sink.abort !== 'function')) {
-          this.abortSink(sink, new NetworkError('invalid', 'Invalid transfer sink'))
+          this.finish(peer, transfer, new NetworkError('invalid', 'Invalid transfer sink'))
           throw new NetworkError('rejected', 'Receiver cannot accept the transfer')
         }
-        if (this.incoming.get(peer) !== transfer) {
-          await sink.abort?.(new NetworkError('transfer-interrupted', 'Transfer expired'))
-          throw new NetworkError('timeout', 'Transfer expired')
-        }
-        transfer.sink = sink
+        assertActive(transfer.lifetime.signal)
         assertActive(signal)
         this.arm(peer, transfer)
-        return 0
+        return transfer.finalDigest ? {finalDigest: true} : 0
       } catch (error) {
         this.finish(peer, transfer, new NetworkError('transfer-interrupted', 'Transfer could not start'))
         throw error
@@ -126,23 +137,28 @@ export class Transfers {
           throw new NetworkError('invalid', 'Invalid transfer chunk')
         }
         current.hash.update(bytes)
-        await sink.write(bytes, current.offset)
+        // Release the transport request even if application I/O never settles.
+        await bounded(Promise.resolve(sink.write(bytes, current.offset)), current.lifetime.signal)
         assertActive(signal)
         if (this.incoming.get(peer) !== current) throw new NetworkError('timeout', 'Transfer expired')
         current.offset += bytes.length
         this.arm(peer, current)
-        return current.offset
+        if (!current.finalDigest || current.offset < current.size) return current.offset
       }
-      if (op === 'end' && current.offset === current.size && data === bytesToHex(current.hash.digest())) {
+      const digest = current.finalDigest && op === 'chunk' ? metadata.digest : op === 'end' ? data : undefined
+      if (current.offset === current.size && typeof digest === 'string' && digest === bytesToHex(current.hash.digest())) {
         // Once verified, only the publisher can decide whether staging failed.
         // Expiry or disconnect may release the slot while close is pending.
         current.sink = undefined
-        try {
-          await sink.close()
-        } catch (error) {
-          this.abortSink(sink, new NetworkError('transfer-interrupted', 'Could not publish transfer'))
-          throw error
+        const publish = async () => {
+          try {
+            await sink.close()
+          } catch (error) {
+            this.abortSink(sink, new NetworkError('transfer-interrupted', 'Could not publish transfer'))
+            throw error
+          }
         }
+        await bounded(publish(), current.lifetime.signal)
         this.finish(peer, current)
         return current.offset
       }
@@ -194,7 +210,11 @@ export class Transfers {
 
     this.outgoing.set(target, sender)
     try {
-      if (await command({op: 'begin', name, size, probe}) !== 0) throw new Error('Invalid begin acknowledgement')
+      // A progress callback can still veto publication after the last write.
+      const offerDigest = size > 0 && !onProgress
+      const ack = await command({op: 'begin', name, size, probe, finalDigest: offerDigest})
+      const finalDigest = offerDigest && isRecord(ack) && ack.finalDigest === true
+      if (!finalDigest && ack !== 0) throw new Error('Invalid begin acknowledgement')
       if (onProgress) await report(0)
       const hash = sha256.create()
       for (let offset = 0; offset < size;) {
@@ -204,11 +224,13 @@ export class Transfers {
         const chunk = await bounded(Promise.resolve(source.read(offset, length)), readSignal)
         if (!(chunk instanceof Uint8Array) || chunk.length !== length) throw new Error('Invalid source chunk length')
         hash.update(chunk)
-        if (await command({op: 'chunk', offset}, chunk) !== offset + length) throw new Error('Invalid chunk acknowledgement')
+        const metadata: Record<string, Json> = {op: 'chunk', offset}
+        if (finalDigest && offset + length === size) metadata.digest = bytesToHex(hash.digest())
+        if (await command(metadata, chunk) !== offset + length) throw new Error('Invalid chunk acknowledgement')
         offset += length
         if (onProgress) await report(offset)
       }
-      if (await command({op: 'end'}, bytesToHex(hash.digest())) !== size) throw new Error('Invalid end acknowledgement')
+      if (!finalDigest && await command({op: 'end'}, bytesToHex(hash.digest())) !== size) throw new Error('Invalid end acknowledgement')
     } catch {
       if (!this.signal.aborted && !sender.signal.aborted) {
         void this.action.request(null, {

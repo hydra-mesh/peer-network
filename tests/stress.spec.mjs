@@ -186,8 +186,7 @@ for (const engine of stress ? ['chromium', 'firefox', 'webkit'] : ['chromium']) 
   });
 }
 
-test('remote handler slots expire independently of caller deadlines', async () => {
-  test.skip(!stress, 'Waits for the 60 second handler deadline');
+test('remote handler slots recover on deadline and explicit cancellation', async () => {
   const [a, b] = await Promise.all([open(), open()]);
   const {ids: [, target]} = await connect([a, b]);
   const start = performance.now();
@@ -197,12 +196,32 @@ test('remote handler slots expire independently of caller deadlines', async () =
       room.request('blackhole', {n}, {target, timeoutMs: 1000}).then(() => 'accepted', e => e.code)));
   }, target);
   expect(results).toEqual(Array(16).fill('indeterminate'));
-  expect(await b.page.evaluate(() => window.networkTest.pending)).toBe(16);
   expect(await a.page.evaluate(id => window.networkTest.room.stats(id), target)).toMatchObject({queuedBytes: 0});
   await expect.poll(() => b.page.evaluate(() => window.networkTest.pending),
-    {timeout: 70_000, intervals: [500]}).toBe(0);
+    {timeout: 3000, intervals: [25]}).toBe(0);
   expect(await echo(a, target, 'ready')).toBe('ready');
   console.log('16 handler slots released after', performance.now() - start, 'ms');
+  const rounds = stress ? 25 : 2;
+  for (let round = 0; round < rounds; round++) {
+    await a.page.evaluate(target => {
+      const t = window.networkTest;
+      t.controllers = [new AbortController(), new AbortController()];
+      t.calls = Promise.all(Array.from({length: 16}, (_, n) =>
+        t.room.request('blackhole', n, {target, timeoutMs: 60000, signal: t.controllers[n % 2].signal})
+          .then(() => 'accepted', e => e.code)));
+    }, target);
+    await poll(() => b.page.evaluate(() => window.networkTest.pending)).toBe(16);
+    await a.page.evaluate(() => window.networkTest.controllers[0].abort());
+    await expect.poll(() => b.page.evaluate(() => window.networkTest.pending), {timeout: 3000}).toBe(8);
+    expect(await echo(a, target, 'partial')).toBe('partial');
+    const outcomes = await a.page.evaluate(() => {
+      window.networkTest.controllers[1].abort();
+      return window.networkTest.calls;
+    });
+    expect(outcomes).toEqual(Array(16).fill('indeterminate'));
+    await expect.poll(() => b.page.evaluate(() => window.networkTest.pending), {timeout: 3000}).toBe(0);
+    expect(await echo(a, target, round)).toBe(round);
+  }
   expect(fixture.errors).toEqual([]);
 });
 
@@ -220,5 +239,138 @@ test('host-only peers can connect without follow-up ICE messages', async () => {
   }
   await poll(() => peersOf(pair[0])).toEqual([target]);
   expect(await echo(pair[0], target, 'ready')).toBe('ready');
+  expect(fixture.errors).toEqual([]);
+});
+
+test('sequential small files over a delayed link', async () => {
+  test.skip(!stress, 'Run with PEER_NETWORK_STRESS=1');
+  const [a, b] = await Promise.all([open(), open()]);
+  const session = await a.page.context().newCDPSession(a.page);
+  await session.send('Network.enable');
+  const delayLink = latency => session.send('Network.emulateNetworkConditionsByRule', {
+    matchedNetworkConditions: [{urlPattern: '', latency, packetLoss: 0, downloadThroughput: -1, uploadThroughput: -1}],
+  });
+  await delayLink(0);
+  const {ids: [, target]} = await connect([a, b]);
+  await delayLink(50);
+  const times = await a.page.evaluate(async target => {
+    const samples = [];
+    for (let n = 0; n < 21; n++) {
+      const start = performance.now();
+      await window.networkTest.sendFile(target, 4096, undefined, String(n));
+      samples.push(performance.now() - start);
+    }
+    return samples.slice(1).sort((a, b) => a - b);
+  }, target);
+  console.log('4096 bytes, 50 ms link setting', {median: (times[9] + times[10]) / 2, p95: times[18]});
+  expect(await b.page.evaluate(() => window.networkTest.received.map(file => file.name)))
+    .toEqual(Array.from({length: 21}, (_, n) => String(n)));
+  expect(fixture.errors).toEqual([]);
+});
+
+test('blocked storage, concurrent destinations and restart before the old write returns', async () => {
+  const [a, b, c] = await Promise.all([open(), open(), open()]);
+  const {ids: [, slow, fast]} = await connect([a, b, c]);
+  const rounds = stress ? 20 : 2;
+  for (let n = 0; n < rounds; n++) {
+    await b.page.evaluate(() => {
+      const t = window.networkTest;
+      t.pauseWrite = () => new Promise(resolve => {
+        t.releaseWrite = resolve;
+        delete t.pauseWrite;
+      });
+    });
+    await a.page.evaluate(target => {
+      const t = window.networkTest;
+      t.controller = new AbortController();
+      t.blocked = t.sendFile(target, 4096, t.controller.signal, 'blocked')
+        .then(() => 'accepted', e => e.code);
+    }, slow);
+    await poll(() => b.page.evaluate(() => !!window.networkTest.releaseWrite)).toBe(true);
+    const results = await a.page.evaluate(async ({slow, fast, n}) => {
+      const t = window.networkTest;
+      return Promise.all([
+        t.sendFile(slow, 1).then(() => 'accepted', e => e.code),
+        t.sendFile(fast, 262145, undefined, String(n)).then(() => 'sent'),
+        t.room.request('echo', n, {target: slow}),
+        t.room.request('echo', n, {target: fast}),
+      ]);
+    }, {slow, fast, n});
+    expect(results).toEqual(['busy', 'sent', n, n]);
+    expect(await a.page.evaluate(() => {
+      window.networkTest.controller.abort();
+      return window.networkTest.blocked;
+    })).toBe('transfer-interrupted');
+    await a.page.evaluate(id => window.networkTest.sendFile(id, 17), slow);
+    await b.page.evaluate(() => {
+      window.networkTest.releaseWrite();
+      delete window.networkTest.releaseWrite;
+    });
+    expect(await echo(a, slow, n)).toBe(n);
+  }
+  expect(await b.page.evaluate(() => window.networkTest.received.map(file => file.size))).toEqual(Array(rounds).fill(17));
+  expect(await b.page.evaluate(() => window.networkTest.aborted)).toHaveLength(rounds);
+  expect(await c.page.evaluate(() => window.networkTest.received.map(file => file.name)))
+    .toEqual(Array.from({length: rounds}, (_, n) => String(n)));
+  expect(fixture.errors).toEqual([]);
+});
+
+test('leave called from a handler abort listener shares the same shutdown', async () => {
+  const [a, b] = await Promise.all([open(), open()]);
+  const {ids: [, target]} = await connect([a, b]);
+  await b.page.evaluate(() => {
+    const t = window.networkTest;
+    t.room.handleRequest('hold', ({signal}) => new Promise(resolve => {
+      t.started = true;
+      signal.addEventListener('abort', () => {
+        t.nested = t.room.leave();
+        resolve(null);
+      }, {once: true});
+    }));
+  });
+  const result = a.page.evaluate(target => window.networkTest.room.request('hold', null, {target})
+    .then(() => 'accepted', e => e.code), target);
+  await poll(() => b.page.evaluate(() => window.networkTest.started)).toBe(true);
+  const same = await b.page.evaluate(async () => {
+    const t = window.networkTest;
+    const first = t.room.leave();
+    await Promise.all([first, t.nested]);
+    return first === t.nested;
+  });
+  expect(await result).toBe('indeterminate');
+  expect(same).toBe(true);
+  expect(fixture.errors).toEqual([]);
+});
+
+test('cancelled writes that never settle do not exhaust transport capacity', async () => {
+  test.skip(!stress, 'Exercises the underlying 64 request limit');
+  const [a, b] = await Promise.all([open(), open()]);
+  const {ids: [, target]} = await connect([a, b]);
+  await b.page.evaluate(() => {
+    const t = window.networkTest;
+    t.stalls = 0;
+    t.pauseWrite = () => {
+      t.stalls++;
+      return new Promise(() => {});
+    };
+  });
+  for (let n = 1; n <= 70; n++) {
+    await a.page.evaluate(target => {
+      const t = window.networkTest;
+      t.controller = new AbortController();
+      t.blocked = t.sendFile(target, 1, t.controller.signal).then(() => 'accepted', e => e.code);
+    }, target);
+    await expect.poll(() => b.page.evaluate(() => window.networkTest.stalls),
+      {timeout: 3000, intervals: [20]}).toBe(n);
+    expect(await a.page.evaluate(() => {
+      window.networkTest.controller.abort();
+      return window.networkTest.blocked;
+    })).toBe('transfer-interrupted');
+    await expect.poll(() => b.page.evaluate(() => window.networkTest.aborted.length),
+      {timeout: 3000, intervals: [20]}).toBe(n);
+  }
+  await b.page.evaluate(() => { delete window.networkTest.pauseWrite; });
+  await a.page.evaluate(id => window.networkTest.sendFile(id, 17), target);
+  expect(await b.page.evaluate(() => window.networkTest.received.map(file => file.size))).toEqual([17]);
   expect(fixture.errors).toEqual([]);
 });

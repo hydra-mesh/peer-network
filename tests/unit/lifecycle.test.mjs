@@ -117,3 +117,23 @@ test('cancelling discovery releases the room ID and relay subscriptions', {timeo
   while (relay.getSubscriberCount() && Date.now() < deadline) await delay(20)
   equal(relay.getSubscriberCount(), 0)
 })
+
+test('late acceptance after disconnect releases the old sink without affecting a new transfer', async () => {
+  const {transfers} = loopback()
+  const offer = Promise.withResolvers()
+  const events = []
+  const unsubscribe = transfers.onTransfer(() => offer.promise)
+  const pending = transfers.send(emptyFile, {target})
+  transfers.disconnect(target)
+  await rejects(pending, {code: 'transfer-interrupted'})
+  unsubscribe()
+  transfers.onTransfer(() => ({write() {}, close() { events.push('new') }}))
+  await transfers.send(emptyFile, {target})
+  offer.resolve({
+    write() {},
+    close() { events.push('old') },
+    abort(error) { events.push(error.code) }
+  })
+  await setImmediate()
+  deepEqual(events, ['new', 'transfer-interrupted'])
+})

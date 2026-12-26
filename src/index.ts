@@ -135,6 +135,7 @@ class WebRtcRoom implements Room {
   private readonly audioStreams = new Listeners<ReceivedAudioStream>(() => this.listenerError())
   private readonly messagesAction
   private readonly rpc
+  private readonly cancelRpc
   private readonly audio
   private readonly transfers: Transfers
   private readonly monitors = new Map<string, Promise<ProbeResult>>()
@@ -152,6 +153,7 @@ class WebRtcRoom implements Room {
     const {signal} = this.lifetime
     this.messagesAction = transport.makeAction<Payload>('hn-message')
     this.rpc = transport.makeAction<Payload, Payload>('hn-request', {kind: 'request'})
+    this.cancelRpc = transport.makeAction<Payload>('hn-cancel')
     this.audio = transport.makeAction<Payload>('hn-audio')
     this.transfers = new Transfers(transport.makeAction<Payload, Json>('hn-transfer', {kind: 'request'}), signal)
 
@@ -163,15 +165,32 @@ class WebRtcRoom implements Room {
       }
     }, {signal})
 
+    // At most one entry per active, explicitly cancellable handler.
+    const cancellations = new Map<string, AbortController>()
+    this.cancelRpc.onReceive(({byteLength}) => byteLength <= 64, {signal})
+    this.cancelRpc.onMessage((id, {peerId}) => {
+      if (typeof id === 'string') cancellations.get(peerId + ':' + id)?.abort()
+    }, {signal})
+
     this.rpc.onReceive(({byteLength, metadata, kind}) => byteLength <= maxMessageBytes &&
       (kind === 'response' || (isRecord(metadata) && isTopic(metadata.topic) && this.requests.has(metadata.topic))), {signal})
     this.rpc.onRequest(async (data, {metadata, peerId, userId, signal}) => {
       const topic = isRecord(metadata) && isTopic(metadata.topic) ? metadata.topic : ''
       const handler = this.requests.get(topic)
       if (!handler || this.handling >= 16) throw new NetworkError('rejected', 'Request handler unavailable')
+      const {timeoutMs, cancelId} = isRecord(metadata) ? metadata : {}
+      const deadline = integerIn(timeoutMs, 1, 60_000) ? timeoutMs : 60_000
+      const signals = [signal, this.lifetime.signal, AbortSignal.timeout(deadline)]
+      const key = typeof cancelId === 'string' && cancelId.length === 36 ? peerId + ':' + cancelId : undefined
+      if (key) {
+        if (cancellations.has(key)) throw new NetworkError('rejected', 'Duplicate request')
+        const controller = new AbortController()
+        cancellations.set(key, controller)
+        signals.push(controller.signal)
+      }
       this.handling++
       try {
-        const handlerSignal = AbortSignal.any([signal, this.lifetime.signal, AbortSignal.timeout(60_000)])
+        const handlerSignal = AbortSignal.any(signals)
         const response = await bounded(Promise.resolve(handler({
           peerId, userId, topic, data: receivedPayload(data), signal: handlerSignal
         })), handlerSignal)
@@ -180,6 +199,7 @@ class WebRtcRoom implements Room {
       } catch {
         throw new NetworkError('rejected', 'Remote handler rejected the request')
       } finally {
+        if (key) cancellations.delete(key)
         this.handling--
       }
     }, {signal})
@@ -337,10 +357,16 @@ class WebRtcRoom implements Room {
     return this.queue(expectSize(data), async () => {
       const signal = this.signal(options.signal, timeoutMs)
       assertActive(signal)
+      const cancelId = options.signal ? crypto.randomUUID() : undefined
+      const metadata: Record<string, Json> = {topic, timeoutMs}
+      if (cancelId) metadata.cancelId = cancelId
       try {
-        const response = await this.rpc.request(data, {target, signal, timeoutMs, metadata: {topic}})
+        const response = await this.rpc.request(data, {target, signal, timeoutMs, metadata})
         return receivedPayload(response) as T
       } catch (error) {
+        if (cancelId && options.signal?.aborted && !this.lifetime.signal.aborted) {
+          void this.cancelRpc.send(cancelId, {target, signal: this.signal(undefined, 2000)}).catch(() => {})
+        }
         throw toRequestError(error)
       }
     })
@@ -483,7 +509,11 @@ class WebRtcRoom implements Room {
   }
 
   leave(): Promise<void> {
-    this.closing ??= this.close()
+    if (this.closing) return this.closing
+    // Aborting a handler synchronously invokes application listeners, including leave().
+    let settle!: (shutdown: Promise<void>) => void
+    this.closing = new Promise(resolve => { settle = resolve })
+    settle(this.close())
     return this.closing
   }
 
