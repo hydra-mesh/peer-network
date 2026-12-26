@@ -1,0 +1,15 @@
+import { type Payload } from './types.js';
+export declare const maxMessageBytes: number;
+export declare const chunkBytes: number;
+export declare const maxFileBytes: number;
+export declare const maxProbeBytes: number;
+export declare const isRecord: (value: unknown) => value is Record<string, unknown>;
+export declare const isTopic: (value: unknown) => value is string;
+export declare function assertTopic(value: string): void;
+export declare function asBytes(payload: unknown): Uint8Array | undefined;
+export declare function messageSize(payload: Payload): number;
+export declare function expectSize(payload: Payload, max?: number): number;
+export declare function receivedPayload(value: Payload): Payload;
+export declare function integerIn(value: unknown, min: number, max: number): value is number;
+export declare function assertActive(signal: AbortSignal): void;
+export declare function bounded<T>(work: Promise<T>, signal: AbortSignal): Promise<T>;

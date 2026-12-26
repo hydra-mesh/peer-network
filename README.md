@@ -1,18 +1,20 @@
 # Peer Network
 
+[![CI](https://github.com/hydra-mesh/peer-network/actions/workflows/ci.yml/badge.svg)](https://github.com/hydra-mesh/peer-network/actions/workflows/ci.yml) · [MIT](LICENSE) · [API](dist/index.d.ts) · [Types](dist/types.d.ts) · [Testing](docs/testing.md) · [Security](SECURITY.md) · [Contributing](CONTRIBUTING.md) · [Releases](docs/releases.md) · [Changelog](CHANGELOG.md)
+
 Peer Network is a browser-first TypeScript library for direct WebRTC rooms. Independent browsers discover each other through signalling, then exchange messages, RPC, binary data and audio over an encrypted peer mesh. You can also join the same rooms from Node.js with an optional WebRTC implementation.
 
 [Open the GitHub Pages demo](https://hydra-mesh.github.io/peer-network/). The demo uses public Trystero Nostr signalling by default and accepts a custom WebSocket relay. Use synthetic data when testing with public relays.
 
 ## Install from GitHub
 
-Use Node.js 22 or newer and Git to install and build the package. The package exports ES modules and TypeScript declarations.
+Use Node.js 22 or newer and Git to install the package. Generated files are included so consumers can disable lifecycle scripts. The package exports ES modules and TypeScript declarations.
 
 ```sh
-npm install github:hydra-mesh/peer-network
+npm install --ignore-scripts github:hydra-mesh/peer-network
 ```
 
-For reproducible installs, pin a tested Git commit. For example, run `npm install github:hydra-mesh/peer-network#d919541`. Commit your dependency lockfile as well. Distribution is through GitHub. The package has no npm registry release. The repository has no library license grant yet. Contact the repository owner before redistribution or incorporating the source into another project.
+This is a pre-1.0 library. For reproducible installs, append `#<full-commit-SHA>` to the Git dependency and commit your lockfile. Distribution is through GitHub. There is no npm registry release. See the [MIT license](LICENSE) and [third-party notices](THIRD-PARTY-NOTICES.md).
 
 ## Join a room
 
@@ -89,6 +91,8 @@ The library keeps no partial files. To support retries, snapshot only complete w
 
 ## Signalling and Node.js
 
+See [signalling, STUN, TURN and Cloudflare](docs/connectivity.md) for deployment choices and credential handling.
+
 For a relay you control, use Trystero's WebSocket relay server. In a checkout, run `npm ci` and `npm run relay` to start it on `127.0.0.1:3002`. Set `RELAY_HOST` and `RELAY_PORT` when deploying behind your HTTPS WebSocket reverse proxy. Pass the same `signallingUrls: ['wss://relay.example.com/']` on all peers. For local tests on localhost, use `ws://127.0.0.1:3002`. Trystero defaults to Google's public STUN endpoints and Cloudflare STUN unless you supply `iceServers`. Set `iceServers: []` for host candidates only. In this mode the room waits for local candidates to include in its initial offer and answer. This can add setup time. With default or nonempty ICE servers, candidates can still arrive separately. TURN is opt-in via `iceServers`. For example, with the local relay running on port 3002 and your domain pointing at the server, Caddy can terminate TLS and forward the WebSocket upgrade:
 
 ```caddyfile
@@ -112,7 +116,7 @@ npx playwright install --with-deps chromium firefox webkit
 npm run demo:build
 npm run test:browser
 npm run test:native
-node tests/consumer.mjs
+npm run test:consumer
 npm run demo:dev
 ```
 

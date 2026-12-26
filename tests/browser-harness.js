@@ -8,7 +8,7 @@ const localAddress = address => window.peerNetworkTestLoopbackIce
 
 class ObservedRTC extends RTCPeerConnection {
   constructor(config) {
-    super(config);
+    super(window.testRelayOnly ? {...config, iceTransportPolicy: 'relay'} : config);
     this.addEventListener('datachannel', ({channel}) => this.observe(channel));
   }
 

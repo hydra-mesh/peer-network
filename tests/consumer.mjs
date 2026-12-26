@@ -12,6 +12,7 @@ const repo = fileURLToPath(new URL('../', import.meta.url))
 const scratch = await mkdtemp(fileURLToPath(new URL('../../.peer-network-consumers-', import.meta.url)))
 const sha = execFileSync('git', ['rev-parse', 'HEAD'], {cwd: repo, encoding: 'utf8'}).trim()
 const dependency = process.env.PEER_NETWORK_GIT_SPEC ?? `git+${pathToFileURL(repo).href}#${sha}`
+const archive = pathToFileURL(join(scratch, JSON.parse(execFileSync('npm', ['pack', '--json', '--ignore-scripts', '--pack-destination', scratch], {cwd: repo}))[0].filename)).href
 const browser = await chromium.launch({args: ['--disable-features=WebRtcHideLocalIpsWithMdns']})
 const {relay, url} = await startRelay()
 const servers = []
@@ -20,7 +21,7 @@ async function consumer(extension) {
   const directory = join(scratch, extension)
   await mkdir(directory)
   await writeFile(join(directory, 'package.json'), JSON.stringify({
-    private: true, type: 'module', dependencies: {'@hydra-mesh/peer-network': dependency}
+    private: true, type: 'module', dependencies: {'@hydra-mesh/peer-network': extension === 'js' ? dependency : archive}
   }))
   const readme = await readFile(join(repo, 'README.md'), 'utf8')
   const example = readme.split('```js\n')[1].split('```')[0]
@@ -32,7 +33,7 @@ async function consumer(extension) {
 import {connect} from './main.${extension}'
 window.consumer = connect
 </script>`)
-  execFileSync('npm', ['install', '--no-audit', '--no-fund'], {cwd: directory, stdio: 'inherit'})
+  execFileSync('npm', ['install', '--ignore-scripts', '--no-audit', '--no-fund'], {cwd: directory, stdio: 'inherit'})
   if (extension === 'ts') {
     execFileSync(process.execPath, [
       join(repo, 'node_modules/typescript/bin/tsc'), '--noEmit', '--strict',
@@ -63,7 +64,7 @@ try {
     return room.request('echo', 'hello', {target: room.peers[0].peerId, timeoutMs: 2000})
   }), 'hello')
   await Promise.all(pages.map(page => page.evaluate(() => window.room.leave())))
-  console.log(`Fresh JS and TS Git consumers built and exchanged WebRTC RPC (Chromium ${browser.version()}).`)
+  console.log(`Fresh JS Git and TS tarball consumers built and exchanged WebRTC RPC (Chromium ${browser.version()}).`)
 } finally {
   await browser.close()
   await relay.close()

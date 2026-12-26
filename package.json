@@ -4,7 +4,7 @@
   "description": "Browser-first peer-to-peer rooms over WebRTC",
   "type": "module",
   "repository": "github:hydra-mesh/peer-network",
-  "license": "UNLICENSED",
+  "license": "MIT",
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
@@ -18,7 +18,6 @@
     "THIRD-PARTY-NOTICES.md"
   ],
   "scripts": {
-    "prepare": "npm run build",
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "lint": "tsc -p tsconfig.json --noEmit --noUnusedLocals --noUnusedParameters",
@@ -27,7 +26,11 @@
     "test": "npm run build && node --test tests/unit/*.test.mjs",
     "test:browser": "playwright test --config tests/playwright.config.mjs",
     "test:native": "node --test tests/native.test.mjs",
-    "relay": "node tests/relay.mjs"
+    "relay": "node tests/relay.mjs",
+    "test:consumer": "node tests/consumer.mjs",
+    "test:scale": "npm run test:browser -- scale.spec.mjs",
+    "test:package": "node tests/package.mjs && publint --strict",
+    "test:release": "node --test tests/release.test.mjs"
   },
   "engines": {
     "node": ">=22"
@@ -39,6 +42,7 @@
   },
   "devDependencies": {
     "@playwright/test": "1.66.1",
+    "publint": "0.3.25",
     "typescript": "5.9.3",
     "vite": "8.4.6",
     "werift": "0.29.4",
