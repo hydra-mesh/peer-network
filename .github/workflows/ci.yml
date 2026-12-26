@@ -46,6 +46,7 @@ jobs:
           path: artifacts/
           if-no-files-found: error
   browser:
+    needs: package
     env:
       PEER_NETWORK_STRESS: ${{ inputs.stress && '1' || '0' }}
     runs-on: ubuntu-latest
@@ -75,7 +76,19 @@ jobs:
           PROFILES: '0:60,5:60'
           PEER_NETWORK_ENDURANCE: ${{ inputs.endurance && '1' || '0' }}
           PEER_NETWORK_TEST_1GIB: ${{ inputs.endurance && '1' || '0' }}
-      - run: npm run test:consumer
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: distribution
+          path: artifacts
+      - name: Verify the uploaded distribution and install its tarball
+        run: |
+          (cd artifacts && sha256sum -c SHA256SUMS)
+          mkdir -p artifacts/tar artifacts/unpacked
+          tar -xzf artifacts/*.tgz -C artifacts/tar
+          unzip -q 'artifacts/*.zip' -d artifacts/unpacked
+          diff -qr artifacts/tar artifacts/unpacked
+          diff -qr dist artifacts/tar/package/dist
+          PEER_NETWORK_ARCHIVE="$(realpath artifacts/*.tgz)" npm run test:consumer
       - name: Check TURN-only connectivity and invalid credentials
         run: |
           sudo systemctl mask coturn.service

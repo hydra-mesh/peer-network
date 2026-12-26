@@ -12,7 +12,9 @@ const repo = fileURLToPath(new URL('../', import.meta.url))
 const scratch = await mkdtemp(fileURLToPath(new URL('../../.peer-network-consumers-', import.meta.url)))
 const sha = execFileSync('git', ['rev-parse', 'HEAD'], {cwd: repo, encoding: 'utf8'}).trim()
 const dependency = process.env.PEER_NETWORK_GIT_SPEC ?? `git+${pathToFileURL(repo).href}#${sha}`
-const archive = pathToFileURL(join(scratch, JSON.parse(execFileSync('npm', ['pack', '--json', '--ignore-scripts', '--pack-destination', scratch], {cwd: repo}))[0].filename)).href
+const archive = process.env.PEER_NETWORK_ARCHIVE ?? join(scratch, JSON.parse(execFileSync('npm', [
+  'pack', '--json', '--ignore-scripts', '--pack-destination', scratch
+], {cwd: repo}))[0].filename)
 const browser = await chromium.launch({args: ['--disable-features=WebRtcHideLocalIpsWithMdns']})
 const {relay, url} = await startRelay()
 const servers = []
@@ -21,7 +23,8 @@ async function consumer(extension) {
   const directory = join(scratch, extension)
   await mkdir(directory)
   await writeFile(join(directory, 'package.json'), JSON.stringify({
-    private: true, type: 'module', dependencies: {'@hydra-mesh/peer-network': extension === 'js' ? dependency : archive}
+    private: true, type: 'module',
+    dependencies: {'@hydra-mesh/peer-network': extension === 'js' ? dependency : pathToFileURL(archive).href}
   }))
   const readme = await readFile(join(repo, 'README.md'), 'utf8')
   const example = readme.split('```js\n')[1].split('```')[0]
