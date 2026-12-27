@@ -240,12 +240,20 @@ for (const engine of new Set(engines)) {
 
 test('optional 1 GiB transfer verifies a deterministic source and sink', async () => {
   test.skip(process.env.PEER_NETWORK_TEST_1GIB !== '1', 'Run with PEER_NETWORK_TEST_1GIB=1')
-  test.setTimeout(240_000)
+  test.setTimeout(600_000)
   const [a, b] = await Promise.all([open(), open()])
   const {ids: [, target]} = await connect([a, b])
   const size = 1024 ** 3
   const started = performance.now()
-  await a.page.evaluate(({target, size}) => window.networkTest.sendFile(target, size), {target, size})
+  const progress = setInterval(async () => {
+    const bytes = await b.page.evaluate(() => window.networkTest.written).catch(() => undefined)
+    if (bytes !== undefined) console.log('GiB progress', {bytes, ms: Math.round(performance.now()-started)})
+  }, 30000)
+  try {
+    await a.page.evaluate(({target, size}) => window.networkTest.sendFile(target, size), {target, size})
+  } finally {
+    clearInterval(progress)
+  }
   const elapsedMs = performance.now() - started
   expect(await b.page.evaluate(() => window.networkTest.received))
     .toEqual([expect.objectContaining({size, name: 'synthetic.bin'})])
@@ -317,7 +325,10 @@ test('recovery endurance with blocked reads and concurrent RPC', async () => {
 test('simultaneous live track publication, removal and reuse keep the data channel alive', async () => {
   const nodes = await Promise.all([open(), open()]);
   const {ids} = await connect(nodes);
-  for (let cycle = 0; cycle < 3; cycle++) {
+  const cycles = Number(process.env.PEER_NETWORK_TRACK_CYCLES ?? 3)
+  if (!Number.isInteger(cycles) || cycles < 1 || cycles > 100) throw Error('Expected 1 to 100 cycles')
+  test.setTimeout(Math.max(90000, cycles * 6000))
+  for (let cycle = 0; cycle < cycles; cycle++) {
     await Promise.all(nodes.map(({page}, i) =>
       page.evaluate(id => window.networkTest.sendTrack(id), ids[1 - i])));
     for (const [i, node] of nodes.entries()) {
@@ -338,7 +349,12 @@ test('simultaneous live track publication, removal and reuse keep the data chann
     await Promise.all(nodes.map(({page}) => page.evaluate(() => window.networkTest.stopTrack())));
     for (const {page} of nodes) {
       await poll(() => page.evaluate(() =>
-        window.networkTest.receivers.every(track => track.muted || track.readyState === 'ended'))).toBe(true);
+        window.networkTest.receivers.filter(track => !track.muted && track.readyState !== 'ended').map(track => {
+          const link = Object.values(networkTest.room.transport.getPeers())[0]
+          const transceiver = link.connection.getTransceivers().find(t=>t.receiver.track===track)
+          return {direction:transceiver?.currentDirection, state:link.connection.signalingState,
+            busy:link.audio.busy, dirty:link.audio.dirty, errors:networkTest.errors}
+        }))).toEqual([]);
       expect(await page.evaluate(() => window.networkTest.errors)).toEqual([]);
     }
   }

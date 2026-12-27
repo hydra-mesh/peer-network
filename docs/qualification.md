@@ -44,3 +44,19 @@ The spike workload holds each RPC handler for 20 ms. After four warm-up batches,
 ## Endurance
 
 Use [the staged plan](testing.md) with one explicitly approved stage at a time. Set `PEER_NETWORK_ENDURANCE=1 STAGE_MINUTES=15 MIB=1 node benchmarks/run.mjs > stage15.jsonl`. Run `node benchmarks/trends.mjs stage15.jsonl 15` and review drift before repeating with 60. The script compares equal elapsed thirds after warm-up using the median of endpoint p95 values, post-collection heaps and listener counts. The run fails on missing inbound RTP, incomplete delivery, queue residue, live receiver tracks after shutdown or any page error. The previous asynchronous wait could accept an unresolved promise. Polling packet counts explicitly prevents zero packets being counted as readiness. Physical trials remain [separate](../tests/README.md#physical-devices--untested).
+
+## Additional reproductions
+
+```sh
+PEER_NETWORK_CHURN_1000=1 node --test --test-name-pattern='1000 simulated' tests/unit/churn.test.mjs
+PEER_NETWORK_TRACK_CYCLES=30 npm run test:browser -- -g 'simultaneous live track'
+PEER_NETWORK_GROUP_LOAD=4 npm run test:browser -- tests/group-load.spec.mjs --repeat-each=4
+```
+
+The first command keeps one endpoint alive across 1,000 fresh peer IDs. Each pair sends an RPC and a two-byte checked file, then verifies one publication, a joined and left event, zero reserved bytes and closed connections. This is a functional regression with simulated WebRTC. The fixture retains edge objects for assertions, so do not use its heap to assess leaks.
+
+In a four-browser run, one of two survivors still reported a live unmuted receiver 25 seconds after simultaneous removal. Four fresh runs passed, as did 30 two-browser cycles. The original observation lacked per-track diagnostic state. The updated assertion reports whether the owner disappeared or still has a transceiver and an outstanding negotiation. It retains the same mute or end requirement. Keep the initial failure visible until reproduced and explained.
+
+The first 1 GiB browser trial was terminated by the harness at 240 seconds. The diagnostic version reports verified receiver offsets every 30 seconds. It allows up to 600 seconds for the entire browser test, leaving the library's per-operation timeouts unchanged. Plain indexed loops generate and check the same deterministic byte sequence with fewer callback invocations. Compare completion time against the original budget separately. No production transport speedup is implied.
+
+The repeat verified the 1 GiB file in 164.94 seconds (6.21 MiB/s). It completed inside the original four-minute test budget. The simulated re-entry run passed 1,000 cycles. The stress workflow repeats that simulation. Neither figure counts as physical Wi-Fi qualification.

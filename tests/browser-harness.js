@@ -52,8 +52,18 @@ class ObservedRTC extends RTCPeerConnection {
 const fingerprint = description => description?.sdp.match(/^a=fingerprint:.*$/m)?.[0];
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 const sample = index => (Math.imul(index, 17) ^ (index >>> 9)) & 255;
-const bytesAt = (offset, length) =>
-  Uint8Array.from({length}, (_, index) => sample(offset + index));
+// Do not allocate an intermediate array or call a general iterator per byte
+// during the GiB probe. Generation and verification still cover every offset.
+function bytesAt(offset, length) {
+  const block = new Uint8Array(length);
+  for (let i=0; i<length; i++) block[i] = sample(offset+i);
+  return block;
+}
+
+function validBlock(bytes, offset) {
+  for (let i=0; i<bytes.length; i++) if (bytes[i] !== sample(offset+i)) return false;
+  return true;
+}
 
 const harness = window.networkTest = {
   resetRound() {
@@ -101,7 +111,7 @@ const harness = window.networkTest = {
       return {
         prefix: prefix && {size: prefix.length, read: (offset, length) => prefix.slice(offset, offset + length)},
         write: async (bytes, offset) => {
-          if (offset !== written || !bytes.every((value, index) => value === sample(offset + index))) {
+          if (offset !== written || !validBlock(bytes, offset)) {
             throw new Error('transfer verification failed');
           }
           if (this.pauseWrite) await this.pauseWrite();

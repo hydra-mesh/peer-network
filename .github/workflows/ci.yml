@@ -71,6 +71,7 @@ jobs:
       - run: node tests/access.mjs
       - if: inputs.stress
         run: |
+          PEER_NETWORK_CHURN_1000=1 node --test --test-name-pattern='1000 simulated' tests/unit/churn.test.mjs
           node --test tests/impairment.mjs
           node tests/mutations.mjs
       - run: npm run test:browser

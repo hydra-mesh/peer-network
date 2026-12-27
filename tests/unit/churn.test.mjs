@@ -290,3 +290,41 @@ test('RPC refused by a full data channel was never submitted and can be retried'
   edges[0].data.bufferedAmount = 0
   assert.equal(await a.request('count', null, {target}),1)
 })
+
+test('one surviving endpoint across 1000 simulated re-entry cycles', {
+  skip: process.env.PEER_NETWORK_CHURN_1000 !== '1', timeout:180000
+}, async t => {
+  const {RTC,edges} = wire()
+  const survivor = connect({rtc:RTC})
+  t.after(() => survivor.leave())
+  const events = [], errors = []
+  survivor.onPeer(({type})=>events.push(type))
+  survivor.onError(e=>errors.push(e.code))
+  survivor.handleRequest('echo',({data})=>data)
+  let published = 0
+  for (let i=0;i<1000;i++) {
+    const peer = connect({rtc:RTC})
+    peer.onError(e=>errors.push(e.code))
+    peer.onTransfer(()=>({
+      write(bytes,offset) {
+        assert.equal(offset,0)
+        assert.deepEqual(bytes,Uint8Array.of(i,i>>8))
+      },
+      close(){published++}
+    }))
+    await survivor.acceptAnswer(await peer.acceptInvitation(await survivor.createInvitation()))
+    await flush()
+    const target = peer.peerId
+    assert.deepEqual(survivor.peers.map(p=>p.peerId),[target])
+    assert.equal(await peer.request('echo',i,{target:survivor.peerId}),i)
+    await survivor.sendFile({name:'cycle',size:2,read:()=>Uint8Array.of(i,i>>8)},{target})
+    assert.equal(published,i+1)
+    await peer.leave()
+    await flush()
+    assert.deepEqual(events.splice(0),['joined','left'])
+    assert.deepEqual(errors,[])
+    assert.equal(survivor.peers.length,0)
+    assert.equal((await survivor.stats(target)).queuedBytes,0)
+    assert.ok(edges.slice(-2).every(e=>e.signalingState==='closed'))
+  }
+})
