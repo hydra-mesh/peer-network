@@ -141,6 +141,39 @@ const harness = window.networkTest = {
     return room.peerId;
   },
 
+  // Pin the original media and transport objects for an uninterrupted run.
+  monitorSession() {
+    const [pc] = connections;
+    const original = [...channels.keys()];
+    const track = this.receivers[0];
+    const failures = [];
+    const check = () => {
+      if (connections.size !== 1 || !connections.has(pc) || pc.connectionState !== 'connected' ||
+          !original.length || channels.size !== original.length ||
+          original.some(c => !channels.has(c) || c.readyState !== 'open') ||
+          this.events.length !== 1 || this.events[0].type !== 'joined' ||
+          this.receivers.length !== 1 || track.readyState !== 'live' || track.muted ||
+          this.track.readyState !== 'live') failures.push('Session changed');
+    };
+    const controller = new AbortController();
+    const watch = (object, type) => object.addEventListener(type, () => failures.push(type),
+      {signal: controller.signal});
+    watch(pc, 'connectionstatechange');
+    watch(pc, 'iceconnectionstatechange');
+    watch(track, 'mute');
+    watch(track, 'ended');
+    for (const channel of original) watch(channel, 'close');
+    this.checkSession = finish => {
+      check();
+      if (finish) {
+        controller.abort();
+        delete this.checkSession;
+      }
+      return failures;
+    };
+    check();
+  },
+
   resources() {
     return {connections: connections.size, channels: channels.size};
   },

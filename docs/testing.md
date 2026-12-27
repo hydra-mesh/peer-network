@@ -31,6 +31,19 @@ The [production checklist](https://github.com/hydra-mesh/peer-network/issues/5) 
 
 Keep this workload disabled until the operator explicitly approves a duration. The staged harness checks both `PEER_NETWORK_ENDURANCE=1` and `STAGE_MINUTES` before starting. Use one stage at a time with `MIB=1 node benchmarks/run.mjs`, saving standard output as JSON Lines. Available durations are 15, 60, 240, 720, 1440 and 4320 minutes. Stop on the first correctness failure. Inspect logs before advancing. There is no automatic escalation to the next stage.
 
-The same two browsers open and close endpoints repeatedly. After warm-up, alternate idle, bulk, contention with 25 ms added latency, restored bulk and idle. Every pass includes synthetic RTP, PCM and RPC. Allow the last pass to finish. Discard warm-up and compare first and last quarters by profile for post-GC heap, listener counts, descriptors, timer drift, RPC tails, PCM gaps and file times. Compare repeated cold runs separately. The independent recovery fixture covers an interrupted reader and peer replacement. Recycling endpoints cannot qualify a single continuously open connection.
+The same two browsers open and close endpoints repeatedly. After warm-up, alternate idle, bulk, contention with 25 ms added latency, restored bulk and idle. Every pass includes synthetic RTP, PCM and RPC. Allow the last pass to finish. Discard warm-up and compare first and last thirds by profile for post-GC heap, listener counts, descriptors, timer drift, RPC tails, PCM gaps and file times. Compare repeated cold runs separately. The independent recovery fixture covers an interrupted reader and peer replacement. Recycling endpoints cannot qualify a single continuously open connection.
 
 Proposed performance review budget, advisory only. Run at least ten paired cold launches alternating baseline and candidate on the same idle machine. Report per-pass medians, median absolute deviations and failures. Investigate changes exceeding both 15% and three baseline median absolute deviations in file time, RPC p95 or PCM gap p95. Require zero corrupt payloads, wrong pairings and stale connections after explicit close. Treat timeouts as failures and report their count alongside successful timings. Do not use shared-runner timing as a release gate.
+
+## Single uninterrupted connection
+
+Use `CONTINUOUS=1 MIB=1 node benchmarks/run.mjs` for six short passes. For an approved hour run:
+
+```sh
+CONTINUOUS=1 PEER_NETWORK_ENDURANCE=1 STAGE_MINUTES=60 MIB=1 node benchmarks/run.mjs > continuous.jsonl
+node benchmarks/trends.mjs continuous.jsonl 60
+```
+
+The measured hour starts after both endpoints receive RTP. Both publish continuously. Only the work profile changes. The test checks the original peer connection, data channels and receiver on each side, rejects a second join, state transitions or muted media, and verifies increasing RTP counters and exact PCM counts each pass. It clears the harness's file and PCM records between passes. Teardown runs once, after the last interval. A truncated log lacks a final teardown marker and fails analysis.
+
+Unlike the cycling benchmark, these heap and listener medians are live snapshots before collection. Compare `liveAfterGc` every 25 passes and at the end to distinguish retained objects from garbage awaiting collection. Only the last row contains post-close metrics. A passing run excludes observed interruptions and renegotiated replacements in this workload. It cannot rule out every short audio gap.

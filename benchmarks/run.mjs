@@ -7,6 +7,7 @@ import {performance} from 'node:perf_hooks'
 
 import {layoutPlugin} from './layout.mjs'
 const layout = process.env.LAYOUT || 'shared'
+const continuous = process.env.CONTINUOUS === '1'
 const minutes = Number(process.env.STAGE_MINUTES ?? 0)
 if (minutes !== 0) {
   assert.equal(process.env.PEER_NETWORK_ENDURANCE, '1', 'A staged run requires explicit endurance opt-in')
@@ -72,9 +73,10 @@ try {
     })
   }
   const stages = ['warmup','idle','bulk','contention','bulk','idle']
-  const started = performance.now()
+  let started = performance.now(), ids
+  let finished = false
   const profiles = process.env.SHORT ? ['idle','bulk'] : stages
-  for (let pass = 0; minutes ? performance.now()-started < minutes*60000 : pass < profiles.length; pass++) {
+  for (let pass = 0; !finished; pass++) {
     const profile = minutes ? (pass ? stages[1+(pass-1)%5] : 'warmup') : profiles[pass]
     const addedDelay = minutes && pass % 5 === 3 ? 25 : 0
     if (minutes) {
@@ -83,21 +85,29 @@ try {
         matchedNetworkConditions: [{urlPattern:'', packetLoss:loss, latency:latency+addedDelay, downloadThroughput:-1, uploadThroughput:-1}]
       })
     }
-    const ids = await Promise.all(pages.map(p => p.evaluate(() => networkTest.join())))
-    const invitation = await pages[0].evaluate(() => networkTest.room.createInvitation())
-    const answer = await pages[1].evaluate(v => networkTest.room.acceptInvitation(v), invitation)
-    await pages[0].evaluate(v => networkTest.room.acceptAnswer(v), answer)
-    await Promise.all(pages.map(p => p.waitForFunction(() => networkTest.peers().length === 1)))
+    if (!continuous || pass === 0) {
+      ids = await Promise.all(pages.map(p => p.evaluate(() => networkTest.join())))
+      const invitation = await pages[0].evaluate(() => networkTest.room.createInvitation())
+      const answer = await pages[1].evaluate(v => networkTest.room.acceptInvitation(v), invitation)
+      await pages[0].evaluate(v => networkTest.room.acceptAnswer(v), answer)
+      await Promise.all(pages.map(p => p.waitForFunction(() => networkTest.peers().length === 1)))
+    }
     const initial = await Promise.all(monitors.map(processes))
     const before = await Promise.all(sessions.map(snapshot))
-    // Simultaneous media negotiation in both directions.
-    await Promise.all(pages.map((p,i) => p.evaluate(id => networkTest.sendTrack(id), ids[1-i])))
+    if (!continuous || pass === 0) {
+      // Simultaneous media negotiation in both directions.
+      await Promise.all(pages.map((p,i) => p.evaluate(id => networkTest.sendTrack(id), ids[1-i])))
+    }
     const initialPackets = await Promise.all(pages.map(async p => {
       // Playwright waitForFunction can accept the Promise itself as truthy.
       const packets = () => p.evaluate(async () => (await networkTest.inboundAudio()).received)
       await expect.poll(packets, {timeout: 15000}).toBeGreaterThan(2)
       return packets()
     }))
+    if (continuous && pass === 0) {
+      await Promise.all(pages.map(page => page.evaluate(() => networkTest.monitorSession())))
+      started = performance.now()
+    }
     const duration = await Promise.all(pages.map((p,i) => p.evaluate(async ({target,profile,mib}) => {
       const t = networkTest, times = [], tasks = []
       const observer = new PerformanceObserver(list => tasks.push(...list.getEntries().map(e => e.duration)))
@@ -169,19 +179,41 @@ try {
         system:processSummary(initial[i],final[i]),heapBytes:JSHeapUsedSize,
         lagMs:[.5,.95,.99].map(p=>percentile(lag,p)),mainThreadMs:(TaskDuration-before[i].TaskDuration)*1000,longTasks:tasks.length})
     }
-    await Promise.all(pages.map(p=>p.evaluate(()=>networkTest.leave())))
-    for (const [i,page] of pages.entries()) {
-      await page.waitForFunction(()=>Object.values(networkTest.resources()).every(n=>!n))
-      assert.equal(await page.evaluate(()=>networkTest.receivers.filter(t=>t.readyState==='live').length),0)
-      const gcStart = performance.now()
-      await sessions[i].send('HeapProfiler.collectGarbage')
-      result[result.length-2+i].forcedGcMs = performance.now()-gcStart
-      result[result.length-2+i].closedSystem = processSummary(final[i],await processes(monitors[i]))
-      result[result.length-2+i].afterClose = await snapshot(sessions[i])
+    finished = minutes ? performance.now()-started >= minutes*60000 : pass+1 >= profiles.length
+    if (continuous) {
+      for (const [i,page] of pages.entries()) {
+        const monitor = await page.evaluate(done => {
+          const t = networkTest
+          const failures = t.checkSession(done)
+          t.audio.clear()
+          t.received.length = 0
+          return {failures, ...t.resources()}
+        },finished)
+        assert.deepEqual(monitor.failures,[])
+        const sample = result[result.length-2+i]
+        sample.session = {...monitor, ...await snapshot(sessions[i])}
+        // Separate pending browser garbage from retained objects on the live link.
+        if (pass % 25 === 0 || finished) {
+          await sessions[i].send('HeapProfiler.collectGarbage')
+          sample.liveAfterGc = await snapshot(sessions[i])
+        }
+      }
+    }
+    if (!continuous || finished) {
+      await Promise.all(pages.map(p=>p.evaluate(()=>networkTest.leave())))
+      for (const [i,page] of pages.entries()) {
+        await page.waitForFunction(()=>Object.values(networkTest.resources()).every(n=>!n))
+        assert.equal(await page.evaluate(()=>networkTest.receivers.filter(t=>t.readyState==='live').length),0)
+        const gcStart = performance.now()
+        await sessions[i].send('HeapProfiler.collectGarbage')
+        result[result.length-2+i].forcedGcMs = performance.now()-gcStart
+        result[result.length-2+i].closedSystem = processSummary(final[i],await processes(monitors[i]))
+        result[result.length-2+i].afterClose = await snapshot(sessions[i])
+      }
     }
     if (minutes) {
       assert.deepEqual(errors,[])
-      console.log(JSON.stringify({version:browsers[0].version(),startupMs,pass,loss,latency:latency+addedDelay,mib,
+      console.log(JSON.stringify({version:browsers[0].version(),startupMs,pass,loss,latency:latency+addedDelay,mib,continuous,finished,
         elapsedMs:performance.now()-started,result:result.splice(0)}))
     }
   }
