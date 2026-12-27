@@ -1,12 +1,10 @@
 import {equal} from 'node:assert/strict'
-import {randomBytes, randomUUID} from 'node:crypto'
 import {execFileSync} from 'node:child_process'
 import {mkdtemp, mkdir, readFile, writeFile, rm} from 'node:fs/promises'
 import {fileURLToPath, pathToFileURL} from 'node:url'
 import {join} from 'node:path'
 import {chromium} from 'playwright'
 import {build, preview} from 'vite'
-import {startRelay} from './relay.mjs'
 
 const repo = fileURLToPath(new URL('../', import.meta.url))
 const scratch = await mkdtemp(fileURLToPath(new URL('../../.peer-network-consumers-', import.meta.url)))
@@ -16,7 +14,6 @@ const archive = process.env.PEER_NETWORK_ARCHIVE ?? join(scratch, JSON.parse(exe
   'pack', '--json', '--ignore-scripts', '--pack-destination', scratch
 ], {cwd: repo}))[0].filename)
 const browser = await chromium.launch({args: ['--disable-features=WebRtcHideLocalIpsWithMdns']})
-const {relay, url} = await startRelay()
 const servers = []
 
 async function consumer(extension) {
@@ -28,13 +25,15 @@ async function consumer(extension) {
   }))
   const readme = await readFile(join(repo, 'README.md'), 'utf8')
   const example = readme.split('```js\n')[1].split('```')[0]
-  const source = extension === 'js' ? example :
-    example.replace('connect(options)', 'connect(options: Parameters<typeof joinRoom>[0])')
+  const source = example + `
+export {encodeQR, decodeQR} from '@hydra-mesh/peer-network/qr'
+export {encodeAudio, decodeAudio} from '@hydra-mesh/peer-network/acoustic'
+`
   await writeFile(join(directory, `main.${extension}`), source)
   await writeFile(join(directory, 'index.html'), `<!doctype html><meta charset="utf-8"><title>Consumer</title>
 <script type="module">
-import {connect} from './main.${extension}'
-window.consumer = connect
+import * as api from './main.${extension}'
+window.consumer = api
 </script>`)
   execFileSync('npm', ['install', '--ignore-scripts', '--no-audit', '--no-fund'], {cwd: directory, stdio: 'inherit'})
   if (extension === 'ts') {
@@ -57,20 +56,36 @@ window.consumer = connect
 
 try {
   const pages = [await consumer('js'), await consumer('ts')]
-  const options = {roomId: randomUUID(), secret: randomBytes(24).toString('base64url'), signallingUrls: [url], iceServers: []}
-  await Promise.all(pages.map(page => page.evaluate(async options => {
-    window.room = await window.consumer(options)
-  }, options)))
-  for (const page of pages) await page.waitForFunction(() => window.room.peers.length === 1)
-  equal(await pages[0].evaluate(() => {
-    const {room} = window
-    return room.request('echo', 'hello', {target: room.peers[0].peerId, timeoutMs: 2000})
-  }), 'hello')
-  await Promise.all(pages.map(page => page.evaluate(() => window.room.leave())))
+  for (const mode of ['url', 'qr', 'audio']) {
+    await Promise.all(pages.map(page => page.evaluate(() => {
+      window.room = window.consumer.start()
+      window.roundtrip = async (value, mode) => {
+        const {encodeQR, decodeQR, encodeAudio, decodeAudio} = window.consumer
+        if (mode === 'url') return location.origin + '/' + value
+        if (mode === 'audio') return decodeAudio(encodeAudio(value))
+        const image = new Image()
+        image.src = await encodeQR(value)
+        await image.decode()
+        const canvas = document.createElement('canvas')
+        canvas.width = image.width
+        canvas.height = image.height
+        const ctx = canvas.getContext('2d')
+        ctx.drawImage(image, 0, 0)
+        return decodeQR(ctx.getImageData(0, 0, image.width, image.height))
+      }
+    })))
+    const invite = await pages[0].evaluate(async mode => roundtrip(await room.createInvitation(), mode), mode)
+    const answer = await pages[1].evaluate(async ([value, mode]) => roundtrip(await room.acceptInvitation(value), mode), [invite, mode])
+    await pages[0].evaluate(answer => room.acceptAnswer(answer), answer)
+    for (const page of pages) await page.waitForFunction(() => window.room.peers.length === 1)
+    for (const page of pages) equal(await page.evaluate(() =>
+      room.request('echo', 'hello', {target: room.peers[0].peerId, timeoutMs: 2000})), 'hello')
+    await Promise.all(pages.map(page => page.evaluate(() => window.room.leave())))
+    console.log(mode, 'paired and exchanged RPC')
+  }
   console.log(`Fresh JS Git and TS tarball consumers built and exchanged WebRTC RPC (Chromium ${browser.version()}).`)
 } finally {
   await browser.close()
-  await relay.close()
   await Promise.all(servers.map(server => server.close()))
   await rm(scratch, {recursive: true, force: true})
 }

@@ -1,18 +1,14 @@
 import {deepEqual, equal, rejects} from 'node:assert/strict'
 import test from 'node:test'
 import {RTCPeerConnection} from 'werift'
-import {joinRoom, NetworkError} from '../../dist/index.js'
-import {startRelay} from '../relay.mjs'
+import {connect, NetworkError} from '../../dist/index.js'
+
 
 const stress = process.env.PEER_NETWORK_STRESS === '1'
 
 /** Generate repeatable invalid JS calls and retain the failing case labels. */
 test('public API rejects malformed values without reserving room resources', {timeout: 30_000}, async t => {
-  const {relay, url} = await startRelay()
-  t.after(() => relay.close())
-  const options = {roomId: crypto.randomUUID(), secret: 'a'.repeat(32),
-    signallingUrls: [url], iceServers: [], rtcPolyfill: RTCPeerConnection}
-  const room = await joinRoom(options)
+  const room = connect({rtc: RTCPeerConnection})
   t.after(() => room.leave())
   const frame = {data: Uint8Array.of(1, 2), timestamp: 0, sampleRate: 8000, channels: 1}
   const detached = new ArrayBuffer(16)
@@ -25,12 +21,9 @@ test('public API rejects malformed values without reserving room resources', {ti
     values.forEach((value, i) => calls.push([label + '/' + i, () => invoke(value)]))
   }
   const malformed = [null, 1, true, 'bad value', [], Symbol('x'), new Map()]
-  cases('join', [undefined, ...malformed], value => joinRoom(value))
-  cases('relay', [1, {}, [42], [Symbol()], ['https://localhost'], ['ws://'], ['ws://localhost/#secret'], [], null], signallingUrls =>
-    joinRoom({...options, signallingUrls}))
-  cases('ice', [null, {}, [null], [{}], [{urls: []}], [{urls: ['wrong']}]], iceServers =>
-    joinRoom({...options, iceServers}))
-  cases('rtc', [true, 'bad', 1, {}], rtcPolyfill => joinRoom({...options, rtcPolyfill}))
+  cases('join', malformed, value => connect(value))
+  cases('obsolete', ['signallingUrls','iceServers','roomId','secret'], key => connect({[key]: 'unused'}))
+  cases('rtc', [true, 'bad', 1, {}], rtc => connect({rtc}))
   cases('deadline', [0, -1, 60001, null, 0.1, '500', NaN, Infinity], timeoutMs =>
     room.request('ok', null, {target: 'peer', timeoutMs}))
   cases('probe size', [0, -1, 2 ** 24 + 1, null, 0.1, '32', Infinity], bytes =>

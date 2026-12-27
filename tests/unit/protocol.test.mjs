@@ -1,12 +1,12 @@
 import {deepEqual, equal, rejects, throws} from 'node:assert/strict'
 import test from 'node:test'
-import {joinRoom, NetworkError} from '../../dist/index.js'
+import {connect, NetworkError} from '../../dist/index.js'
 import {assertTopic, bounded, chunkBytes, expectSize} from '../../dist/protocol.js'
 import {Transfers} from '../../dist/transfer.js'
 
 test('validates room invitations and identifies an unsupported runtime', async () => {
-  await rejects(joinRoom({roomId: 'room', secret: '123456'}), {code: 'invalid'})
-  await rejects(joinRoom({roomId: 'room', secret: 'a'.repeat(32)}), {code: 'unsupported'})
+  throws(() => connect({roomId: 'room', secret: '123456'}), {code: 'invalid'})
+  throws(() => connect(), {code: 'unsupported'})
 })
 
 test('validates topic, JSON limits and binary view bounds', () => {

@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { open, setupBrowsers, connect, fixture, poll, peersOf } from './browser-fixture.mjs';
+import { open, setupBrowsers, connect, pair, fixture, poll, peersOf } from './browser-fixture.mjs';
 
 setupBrowsers();
 const benchmark = process.env.PEER_NETWORK_RESUME === '1';
@@ -56,6 +56,9 @@ test('resume from staged bytes after channel loss, verify the entire file', asyn
     );
   expect((await send(false, true)).status).toBe('transfer-interrupted');
   await poll(() => b.page.evaluate(() => window.networkTest.aborted.length)).toBe(1);
+  await poll(() => peersOf(a)).toEqual([]);
+  await poll(() => peersOf(b)).toEqual([]);
+  await pair(a, b);
   await poll(() => peersOf(a)).toEqual([target]);
   await poll(() => peersOf(b)).toEqual([sender]);
   await b.page.evaluate((size) => {

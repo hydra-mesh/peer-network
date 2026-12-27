@@ -1,6 +1,4 @@
-import {randomBytes, randomUUID} from 'node:crypto';
 import {chromium, expect, firefox, test, webkit} from '@playwright/test';
-import {startRelay} from './relay.mjs';
 import {startTestSite} from './test-site.mjs';
 
 const browserEngines = {chromium, firefox, webkit};
@@ -20,29 +18,17 @@ const launchOptions = {
 
 export let fixture;
 
-/** Register isolated relay, browser and page-error tracking for this spec. */
+/** The HTTP fixture only loads the package. Playwright exchanges pairing strings. */
 export function setupBrowsers() {
   test.beforeEach(async () => {
-    const [{site, url}, {relay, url: relayUrl}] =
-      await Promise.all([startTestSite(), startRelay()]);
-    fixture = {
-      site,
-      url,
-      relay,
-      browsers: [],
-      errors: [],
-      credentials: {
-        roomId: randomUUID(),
-        secret: randomBytes(24).toString('base64url'),
-        signallingUrls: [relayUrl],
-      },
-    };
+    fixture = {...await startTestSite(), browsers: [], errors: []};
   });
 
   test.afterEach(async () => {
     if (!fixture) return;
     await Promise.allSettled(fixture.browsers.map(browser => browser.close()));
-    await Promise.allSettled([fixture.relay.close(), fixture.site.close()]);
+    await fixture.site.close();
+    expect(fixture.errors).toEqual([]);
   });
 }
 
@@ -51,27 +37,53 @@ export async function open(engine = 'chromium') {
   fixture.browsers.push(browser);
   const page = await browser.newPage();
   page.on('pageerror', error => fixture.errors.push(`${engine}: ${error.message}`));
+  page.on('websocket', () => fixture.errors.push(`${engine}: unexpected WebSocket`));
+  await page.route('**/*', route => {
+    const {origin} = new URL(route.request().url());
+    if (origin === new URL(fixture.url).origin) return route.continue();
+    fixture.errors.push(`${engine}: unexpected request to ${origin}`);
+    return route.abort();
+  });
   if (engine === 'webkit') await page.context().grantPermissions(['microphone']);
   if (process.env.PEER_NETWORK_LOOPBACK_ICE === '1') {
     await page.addInitScript(() => { window.peerNetworkTestLoopbackIce = true; });
   }
   await page.goto(fixture.url);
   await page.waitForFunction(() => window.networkTest && window.isSecureContext);
+  if (engine === 'webkit') {
+    // Playwright WebKit may withhold all host addresses until capture permission is exercised.
+    await page.evaluate(async () => {
+      const stream = await navigator.mediaDevices.getUserMedia({audio: true});
+      for (const track of stream.getTracks()) track.stop();
+    });
+  }
   return {browser, page, version: browser.version()};
 }
 
-export async function join({page}, credentials = fixture.credentials) {
-  return page.evaluate(options => window.networkTest.join(options), credentials);
+export function join({page}) {
+  return page.evaluate(() => window.networkTest.join());
+}
+
+export async function pair(a, b) {
+  const invite = await a.page.evaluate(() => window.networkTest.room.createInvitation());
+  const answer = await b.page.evaluate(value => window.networkTest.room.acceptInvitation(value), invite);
+  await a.page.evaluate(value => window.networkTest.room.acceptAnswer(value), answer);
 }
 
 export const peersOf = ({page}) => page.evaluate(() => window.networkTest.peers());
 export const poll = action => expect.poll(action, {timeout: 25_000, intervals: [75, 150, 500]});
-export const connect = async (participants, credentials) => {
+export const connect = async (participants) => {
   const start = performance.now();
-  const ids = await Promise.all(participants.map(participant => join(participant, credentials)));
-  await poll(async () => (await Promise.all(participants.map(peersOf))).some(peers => peers.length > 0))
-    .toBe(true);
+  const ids = await Promise.all(participants.map(join));
+  // Supply just N-1 direct links. Remaining edges must be introduced in-band.
+  const [first, second, ...rest] = participants;
+  await pair(first, second);
+  await poll(() => Promise.all([peersOf(first), peersOf(second)])).toEqual([[ids[1]], [ids[0]]]);
   const firstMs = performance.now() - start;
+  for (const participant of rest) {
+    await pair(first, participant);
+    await poll(() => peersOf(participant)).toContain(ids[0]);
+  }
   await poll(() => Promise.all(participants.map(peersOf))).toEqual(
     ids.map(id => ids.filter(peer => peer !== id).sort()),
   );

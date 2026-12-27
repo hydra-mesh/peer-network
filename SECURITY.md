@@ -8,8 +8,8 @@ Use **Security → Report a vulnerability** on GitHub if available. If unavailab
 
 ## Integration checklist
 
-- Serve over HTTPS. Generate a fresh high-entropy secret per invitation. Treat all invite holders as potential participants. Enforce individual identity and authorization in the application.
+- Serve over HTTPS. Exchange invitation and answer over a trusted channel. Treat all invite holders as potential participants. Enforce individual identity and authorization in the application.
 - Treat RPC payloads, names, sizes and metadata as untrusted. Validate schemas, bound storage and concurrency, stage downloads outside executable paths and publish only after verification. Deduplicate non-idempotent operations after uncertain results.
-- Obtain consent for capture and stop local tracks. Avoid logging invitations, SDP, ICE candidates, TURN credentials or media. Direct peers may learn each other's addresses.
-- Authenticate and rate-limit relay and credential endpoints. Keep provider tokens server-side. Review [network boundaries](docs/connectivity.md).
+- Obtain consent for capture and stop local tracks. Avoid logging invitations, SDP, ICE candidates or media. Direct peers may learn each other's addresses.
+- Trust only intended participants, including peers they introduce. Review [network boundaries](docs/connectivity.md).
 - Review dependency updates and generated output. CI checks the lockfile with npm audit and fails on high or critical findings. A clean audit does not establish protocol security.

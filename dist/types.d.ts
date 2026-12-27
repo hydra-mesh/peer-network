@@ -4,13 +4,8 @@ export type Json = null | boolean | number | string | Json[] | {
 export type Payload = Json | ArrayBuffer | Uint8Array;
 export type Unsubscribe = () => void;
 export interface JoinOptions {
-    roomId: string;
-    secret: string;
-    signallingUrls?: readonly string[];
-    iceServers?: RTCIceServer[];
-    rtcPolyfill?: typeof RTCPeerConnection;
-    waitForPeerMs?: number;
-    signal?: AbortSignal;
+    /** Optional WebRTC implementation for non-browser runtimes. */
+    rtc?: typeof RTCPeerConnection;
 }
 export type PeerState = 'connected' | 'reconnecting' | 'left';
 export interface Peer {

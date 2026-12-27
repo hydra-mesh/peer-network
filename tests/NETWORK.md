@@ -1,5 +1,7 @@
 # File transfers on impaired WebRTC links
 
+> The measurements and version comparisons below are historical, recorded before the serverless migration. The commands have been updated for the current package. See [the serverless test guide](README.md) for current results.
+
 See [mid-transfer adaptation and stress tests](VARIABLE.md) for the subsequent comparison against this initial mode selection.
 
 ## Decision
@@ -12,12 +14,11 @@ The source still reads up to 256 KiB at a time. Only 64 KiB of part payload can 
 
 ## Reproduce
 
-Use Node 24, the locked dependencies and the local test relay. Chromium sends to Chromium, Firefox or Playwright WebKit. A global DevTools rule on the sender applies the requested packet loss percentage and latency in milliseconds. Use loopback mapping only on a shared test host.
+Use Node 24, the locked dependencies and the static browser fixture. Chromium sends to Chromium, Firefox or Playwright WebKit. A global DevTools rule on the sender applies the requested packet loss percentage and latency in milliseconds. Use loopback mapping only on a shared test host.
 
 ```sh
 npm ci
 npx playwright install --with-deps chromium firefox webkit
-export PEER_NETWORK_LOOPBACK_ICE=1
 npm test
 for ENGINE in chromium firefox webkit; do
   ENGINE=$ENGINE PEER_NETWORK_TUNING=1 PROFILES=0:0,0:60,1:25,1:60,5:25,5:60 ROUNDS=3 KIB=384 \
@@ -61,7 +62,7 @@ The high-latency, loss-free runs consistently improved file and RPC times. At 5%
 
 ## Resume after interruption
 
-The browser regression closes a live channel after the first acknowledged 256 KiB of a 512 KiB file. It waits for the connection to return, offers a corrupted prefix, requires failure without publication, then tests valid retries. The benchmark alternates two full retries and two retries reusing the same snapshot at each impairment. Times below include the local prefix reads and progress callbacks, excluding the outage and rediscovery.
+The browser regression closes a live channel after the first acknowledged 256 KiB of a 512 KiB file. It exchanges a fresh invitation and answer, offers a corrupted prefix, requires failure without publication, then tests valid retries. The benchmark alternates two full retries and two retries reusing the same snapshot at each impairment. Times below include the local prefix reads and progress callbacks, excluding the outage and re-pairing.
 
 | Loss / latency | Full retry, ms | Resume, ms |
 |---|---:|---:|
@@ -70,6 +71,6 @@ The browser regression closes a live channel after the first acknowledged 256 Ki
 | 5% / 25 ms | 5103 | 3035 |
 | 5% / 60 ms | 12535 | 6929.5 |
 
-A separate serial-only Chromium experiment at 0% / 60 ms took 2241.5 ms for a full retry and 1258 ms with resume. The combined policy took 776 ms with resume. These short runs use in-memory staging. A real sink must account for disk speed and prevent stale writes. See [the retry contract](../README.md#retrying-a-partially-staged-file).
+A separate serial-only Chromium experiment at 0% / 60 ms took 2241.5 ms for a full retry and 1258 ms with resume. The combined policy took 776 ms with resume. These short runs use in-memory staging. A real sink must account for disk speed and prevent stale writes. See [the package README](../README.md).
 
 A mixed-version check paired the new library with `f882dd3` in Chromium. Each direction exchanged an echo and files of 0, 1, 4096 and 262145 bytes. Older peers retain whole-file retries and serial transfers.

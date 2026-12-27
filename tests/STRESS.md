@@ -1,12 +1,14 @@
 # Stress and fault injection
 
-The short checks run with the default unit and browser suites. For the full run, use Node 22+ and the local WebSocket relay started by the tests. These commands use POSIX shell syntax.
+> The measurements and version comparisons below are historical, recorded before the serverless migration. The commands have been updated for the current package. See [the serverless test guide](README.md) for current results.
+
+The short checks run with the default unit and browser suites. For the full run, use Node 22+ and the local HTTP fixture started by the tests. These commands use POSIX shell syntax.
 
 ```sh
 npm ci
 npx playwright install --with-deps chromium firefox webkit
 PEER_NETWORK_STRESS=1 npm test
-PEER_NETWORK_STRESS=1 PEER_NETWORK_LOOPBACK_ICE=1 npm run test:browser -- tests/stress.spec.mjs
+PEER_NETWORK_STRESS=1 npm run test:browser -- tests/stress.spec.mjs
 node tests/validation-bench.mjs
 ```
 
@@ -16,19 +18,7 @@ See [poor-network benchmarks](NETWORK.md) for the transfer comparison, retry and
 
 ## What failed and how to reproduce it
 
-The comparison uses `e6a21ec` and the same new tests in both checkouts. To measure the baseline, run the following from the current repository. The invalid-input and callback tests should fail there.
-
-```sh
-git worktree add --detach ../stress-base e6a21ec
-cp tests/unit/invalid.test.mjs ../stress-base/tests/unit/
-cp tests/browser-fixture.mjs tests/browser-harness.js tests/stress.spec.mjs tests/validation-bench.mjs ../stress-base/tests/
-cd ../stress-base
-npm ci
-PEER_NETWORK_STRESS=1 node --test tests/unit/invalid.test.mjs
-npm run test:browser -- -g 'bad callbacks'
-node tests/validation-bench.mjs
-PEER_NETWORK_STRESS=1 npm run test:browser -- -g 'outgoing pressure' --repeat-each=3
-```
+The comparison below used the tests at `1d50890` against older revisions. To reproduce the historical results, check out that revision in a separate worktree and follow its test instructions. The current public API and handshake are different.
 
 - **20,175 invalid calls.** Seed `0x5eed` generates 10,000 malformed PCM frames and 10,000 nested JSON cases. The remaining 175 cover options, IDs, deadlines, buffers, signalling, subscriptions and other boundaries. Every call must throw or reject with a nonempty `NetworkError` carrying `invalid`. Unexpected outcomes fell from 3,473 to zero. This counts calls, including repeated variants of the same error.
 - **Two live pages.** An explicit null target previously delivered a broadcast. A fake audio track leaked a native exception. A handler returning a Map could silently reply with an empty object. A listener that unsubscribed and registered itself again ran ten times for one message before the test stopped it. A rejecting progress function produced two unhandled rejections and the receiver published the file. The regression checks exact messages, callback counts, errors and published files, then verifies a new RPC and transfer.
@@ -38,11 +28,7 @@ PEER_NETWORK_STRESS=1 npm run test:browser -- -g 'outgoing pressure' --repeat-ea
 
 ## Missing ICE updates
 
-The three-engine mesh sometimes failed to establish one of its links, even with loopback mapping. Connection traces showed that a peer could receive an initial description without any usable address, then never receive the missing candidate. The mapping only replaces a received mDNS name. It cannot supply an absent address.
-
-The host-only regression drops subsequent `addIceCandidate` calls in two isolated Chromium pages and checks that both initial descriptions include a host candidate. The baseline failed this assertion. With `iceServers: []` the library now asks Trystero to gather candidates before signalling. The regression and the full three-engine mesh both passed four consecutive runs without the mDNS mapping. Reproduce with `npm run test:browser -- -g 'host-only|browser-only mesh' --repeat-each=4` and leave `PEER_NETWORK_LOOPBACK_ICE` unset.
-
-This setting trades a possible startup delay for fewer signalling dependencies in explicit host-only mode. It does not fix a missing mDNS resolver when neither side has a usable numeric address. Default, STUN and TURN configurations retain incremental signalling.
+The host-only regression drops subsequent `addIceCandidate` calls in two isolated Chromium pages and checks that both initial descriptions include a host candidate. The library gathers candidates before creating each pairing string. An optional mDNS override can replace an address only if one is present. Reproduce with `npm run test:browser -- -g 'host-only|browser-only mesh' --repeat-each=4` and leave `PEER_NETWORK_LOOPBACK_ICE` unset.
 
 ## Local measurements
 
@@ -73,19 +59,19 @@ Loss and latency change together. Reliable delivery can cost seconds under these
 
 ## Cancellation and transfer latency follow-up
 
-Use the same Chromium host and the commands below for each checkout. For the baseline, create a worktree at `5f728c4`, copy the current `tests/stress.spec.mjs` and `tests/browser-harness.js` into its tests directory and run `npm ci`. The deadline, nested leave and stalled-write regressions are expected to fail there.
+Run these commands after installing Chromium and building the package.
 
 ```sh
-export PEER_NETWORK_LOOPBACK_ICE=1 PEER_NETWORK_STRESS=1
+export PEER_NETWORK_STRESS=1
 npm run test:browser -- -g 'remote handler slots|blocked storage|never settle|leave called' --repeat-each=3
 npm run test:browser -- -g 'sequential small|under packet loss' --repeat-each=3
 ```
 
 - **Remote work.** With a 1 s caller timeout, all 16 slots were reusable after 1.03–1.04 s locally, including the follow-up echo. Each extended run also issues 25 batches of 16 requests with 60 s deadlines. Cancel alternating requests, check eight are still live, echo, cancel the rest and echo again.
-- **Stalled writes.** Previously, 63 cancelled writes retained 63 Trystero requests. The 64th write occupied the last slot and its cancellation could no longer enter. Three runs now each cancel 70 permanently blocked writes, count 70 sink aborts and publish only the final retry. This checks transport capacity. Applications remain responsible for stopping external I/O.
+- **Stalled writes.** Previously, 63 cancelled writes retained 63 transport requests. The 64th write occupied the last slot and its cancellation could no longer enter. Three runs now each cancel 70 permanently blocked writes, count 70 sink aborts and publish only the final retry. This checks transport capacity. Applications remain responsible for stopping external I/O.
 - **Isolation.** In each of 20 rounds a paused write keeps one destination busy. A second send to it must fail locally. Two echoes and a verified 262,145-byte transfer to the other peer must succeed. Cancel the write and publish a fresh file before releasing the stale write. Only the retry may appear at the slow receiver.
 - **Shutdown.** Calling `leave()` from the handler abort listener previously initiated another close. Both calls now return the same promise and the interrupted remote call settles as `indeterminate`.
-- **Compatibility.** A local pair of Chromium pages using the current build and the build from `5f728c4` exchanged an echo and files of 0, 1, 4,096 and 262,145 bytes in both directions. Unit tests cover the numeric acknowledgement fallback, a corrupt final digest and a progress callback that vetoes the last write.
+- **Compatibility.** A local pair of Chromium pages using the pre-migration build and the build from `5f728c4` exchanged an echo and files of 0, 1, 4,096 and 262,145 bytes in both directions. Unit tests cover the numeric acknowledgement fallback, a corrupt final digest and a progress callback that vetoes the last write.
 
 ### Timing observations
 

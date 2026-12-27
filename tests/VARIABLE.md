@@ -1,5 +1,7 @@
 # A link that changes during one file
 
+> The measurements and version comparisons below are historical, recorded before the serverless migration. The commands have been updated for the current package. See [the serverless test guide](README.md) for current results.
+
 ## Policy and compatibility
 
 The reference is `6145e82`. It selects the transfer mode when the receiver accepts the offer. The new peers also negotiate `adaptive`. If either endpoint lacks that capability, the initial mode stays fixed. The public calls and integrity check are unchanged. Each decision belongs to one transfer and is discarded on exit.
@@ -27,12 +29,11 @@ The reference is `6145e82`. It selects the transfer mode when the receiver accep
 
 ## Reproduce
 
-Use the locked dependencies and a local test relay. Loopback mapping is specific to tests sharing one host.
+Use the locked dependencies and the static browser fixture. Loopback mapping is specific to tests sharing one host.
 
 ```sh
 npm ci
 npx playwright install --with-deps chromium firefox webkit
-export PEER_NETWORK_LOOPBACK_ICE=1
 PEER_NETWORK_STRESS=1 npm test
 PEER_NETWORK_STRESS=1 npm run test:browser -- tests/contention.spec.mjs
 PEER_NETWORK_VARIABLE=loss,delay,short,wave,burst REPEATS=3 npm run test:browser -- tests/variable.spec.mjs

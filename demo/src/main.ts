@@ -1,14 +1,16 @@
-import { joinRoom } from '@hydra-mesh/peer-network';
+import { encodeQR, scanQR } from '@hydra-mesh/peer-network/qr';
+import { listenAudio, playAudio } from '@hydra-mesh/peer-network/acoustic';
+import { connect as openRoom } from '@hydra-mesh/peer-network';
 import { FRAME_MS, PCM_RATE, makeTestTrack, makeToneFrame } from './audio.js';
 import {
-  MIB, Notice, asId, describeError, download, element, formatBytes, formatMs, percentile, sleep, status,
+  MIB, Notice, describeError, download, element, formatBytes, formatMs, percentile, sleep, status,
 } from './support.js';
 import './style.css';
 
 declare const __DEMO_BUILD__: string;
 declare const __DEMO_VERSION__: string;
 
-type Room = Awaited<ReturnType<typeof joinRoom>>;
+type Room = Awaited<ReturnType<typeof openRoom>>;
 type Probe = Awaited<ReturnType<Room['probe']>>;
 type Route = Awaited<ReturnType<Room['stats']>>['route'];
 
@@ -29,10 +31,10 @@ const CONTROL_TOPIC = 'demo.echo';
 const MESSAGE_TOPIC = 'demo.message';
 
 const roomForm = element<HTMLFormElement>('room-form');
-const roomId = element<HTMLInputElement>('room-id');
-const secret = element<HTMLInputElement>('secret');
-const relay = element<HTMLInputElement>('relay');
-const credentials = element<HTMLFieldSetElement>('credentials');
+const incoming = element<HTMLInputElement>('incoming');
+const camera = element<HTMLVideoElement>('camera');
+const qr = element<HTMLImageElement>('qr');
+let devices = new AbortController();
 const inviteFallback = element('invite-fallback');
 const inviteLink = element<HTMLInputElement>('invite-link');
 const roomState = element('room-state');
@@ -40,7 +42,7 @@ const roomStatus = element('room-status');
 const peers = element('peers');
 const localPeer = element('local-peer');
 const emptyPeers = element('empty-peers');
-const signalling = element('signalling');
+
 const messageTarget = element<HTMLSelectElement>('message-target');
 const fileTarget = element<HTMLSelectElement>('file-target');
 const benchTarget = element<HTMLSelectElement>('bench-target');
@@ -78,8 +80,7 @@ const microphoneAvailable = Boolean(navigator.mediaDevices?.getUserMedia);
 let room: Room | undefined;
 let joining = false;
 let joinedAt = 0;
-let waitingTimer = 0;
-let roomRelay: string | undefined;
+
 let selectedFile: File | undefined;
 let savedFile: { blob: Blob; name: string } | undefined;
 let receiving = false;
@@ -113,7 +114,7 @@ function peerMetrics(id: string) {
 
 function updateControls() {
   const hasPeers = room?.peers.some(peer => peer.state === 'connected') ?? false;
-  const canJoin = rtcAvailable && !room && !joining;
+  const canJoin = rtcAvailable && !joining;
   buttons.join.disabled = !canJoin;
   buttons.create.disabled = !canJoin;
   buttons.invite.disabled = !room;
@@ -130,7 +131,7 @@ function updateControls() {
   buttons.binaryTest.disabled = !canTest;
   buttons.mixedTest.disabled = !canTest;
   buttons.cancelTest.disabled = !benchController;
-  credentials.disabled = !canJoin;
+  element<HTMLButtonElement>('finish').disabled = !room || joining;
 }
 
 function renderPeers() {
@@ -189,18 +190,6 @@ function addMessage(from: string, text: string) {
   messages.append(row);
   if (messages.childElementCount > 40) messages.firstElementChild?.remove();
   messages.scrollTop = messages.scrollHeight;
-}
-
-function renderSignalling(activeRelay?: string) {
-  if (!activeRelay) {
-    signalling.textContent = 'Signalling uses Trystero’s public Nostr relays. Public rooms are for testing.';
-    return;
-  }
-  try {
-    signalling.textContent = `Signalling uses a custom WebSocket relay at ${new URL(activeRelay).origin}.`;
-  } catch {
-    signalling.textContent = 'Enter a valid WebSocket URL for custom signalling.';
-  }
 }
 
 function handleReceivedFile(offer: { name: string; size: number; peerId: string }) {
@@ -304,13 +293,12 @@ function subscribe(current: Room) {
         remoteAudio.delete(peer.peerId);
       }
       if (type === 'joined' || type === 'reconnected') void refreshStats(peer.peerId);
-      clearTimeout(waitingTimer);
       const eventLabel = { joined: 'connected', left: 'left', reconnecting: 'reconnecting', reconnected: 'reconnected' }[type];
       status(roomStatus, `${peerLabel(peer.peerId)} ${eventLabel}.`);
       renderPeers();
     }),
     current.onError(error => {
-      status(roomStatus, describeError(error, 'A room error occurred. Verify your credentials and signalling endpoint.'), true);
+      status(roomStatus, describeError(error, 'A room error occurred. Try a fresh invitation.'), true);
     }),
     current.onMessage(({ peerId, topic, data }) => {
       if (topic === MESSAGE_TOPIC && typeof data === 'string') addMessage(peerLabel(peerId), data.slice(0, 512));
@@ -324,56 +312,81 @@ function subscribe(current: Room) {
   );
 }
 
-async function connect() {
-  if (joining || room || !rtcAvailable) return;
+async function pair(action: 'create' | 'join' | 'finish') {
+  if (joining || !rtcAvailable) return;
   joining = true;
   updateControls();
-  roomState.textContent = 'Joining';
-  status(roomStatus, 'Starting discovery…');
+  status(roomStatus, 'Preparing a local connection…');
   try {
-    const custom = relay.value.trim();
-    if (custom) {
-      const url = new URL(custom);
-      if (!['ws:', 'wss:'].includes(url.protocol) || url.username || url.password)
-        throw new Notice('Use a WebSocket URL without a username or password.');
-      if (location.protocol === 'https:' && url.protocol !== 'wss:')
-        throw new Notice('The HTTPS demo requires a secure custom WebSocket URL (wss://).');
+    if (!room) {
+      room = openRoom();
+      joinedAt = performance.now();
+      subscribe(room);
+      roomState.dataset.state = 'active';
+      roomState.textContent = 'In room';
+      localPeer.textContent = 'This endpoint ' + room.peerId.slice(0, 8);
+      localPeer.hidden = false;
     }
-    joinedAt = performance.now();
-    const current = await joinRoom({
-      roomId: roomId.value.trim(),
-      secret: secret.value,
-      ...(custom ? { signallingUrls: [custom] } : {}),
-    });
-    room = current;
-    roomRelay = custom || undefined;
-    subscribe(current);
-    roomState.dataset.state = 'active';
-    roomState.textContent = 'In room';
-    localPeer.textContent = `This endpoint ${current.peerId.slice(0, 8)}`;
-    localPeer.hidden = false;
-    renderSignalling(roomRelay);
-    status(roomStatus, 'Discovery started. Open the invitation on another device.');
-    waitingTimer = window.setTimeout(() => {
-      if (current === room && !current.peers.length)
-        status(roomStatus, 'No peer has joined yet. Check the invitation and relay on the other device.');
-    }, 15_000);
-    void refreshStats();
-  } catch (error) {
-    status(roomStatus, describeError(error, 'Could not join. Check your credentials and signalling URL.'), true);
-    roomState.textContent = 'Disconnected';
+    const current = room;
+    if (action !== 'finish') current.cancelPairing();
+    const fragment = action === 'create' ? await current.createInvitation() :
+      action === 'join' ? await current.acceptInvitation(incoming.value.trim()) :
+      await current.acceptAnswer(incoming.value.trim());
+    if (room !== current) return;
+    incoming.value = '';
+    if (fragment) {
+      inviteLink.value = location.href.split('#')[0] + fragment;
+      element('out-label').textContent = action === 'create' ? 'Share this invitation' : 'Return this answer to the first tab';
+      inviteFallback.hidden = false;
+      status(roomStatus, action === 'create' ? 'Waiting for an answer.' : 'Apply this answer on the original device.');
+      qr.hidden = true;
+      qr.src = await encodeQR(fragment);
+      qr.hidden = false;
+    } else {
+      inviteFallback.hidden = true;
+      status(roomStatus, 'Answer applied. Waiting for the peer.');
+    }
+  } catch (e) {
+    status(roomStatus, describeError(e, 'Could not pair. Try a new invitation.'), true);
   } finally {
     joining = false;
-    renderPeers();
+    updateControls();
+  }
+}
+
+function cancelPairing() {
+  devices.abort();
+  devices = new AbortController();
+  room?.cancelPairing();
+  camera.hidden = inviteFallback.hidden = true;
+  inviteLink.value = incoming.value = '';
+  qr.removeAttribute('src');
+  status(roomStatus, 'Pairing stopped.');
+}
+
+async function device(action: 'play' | 'listen' | 'scan') {
+  devices.abort();
+  devices = new AbortController();
+  const {signal} = devices;
+  camera.hidden = action !== 'scan';
+  status(roomStatus, action === 'play' ? 'Playing…' : action === 'scan' ? 'Point the camera at the code.' : 'Listening. Play the sound now.');
+  try {
+    if (action === 'play') await playAudio(inviteLink.value, {signal});
+    else incoming.value = action === 'scan' ? await scanQR(camera, {signal}) : await listenAudio({recordMs: 5000, signal});
+    if (!signal.aborted) status(roomStatus, action === 'play' ? 'Sound played.' : 'Choose Answer invitation or Apply answer.');
+  } catch (e) {
+    if (!signal.aborted) status(roomStatus, describeError(e, 'Try again or paste the link.'), true);
+  } finally {
+    if (!signal.aborted) camera.hidden = true;
   }
 }
 
 async function disconnect() {
   const current = room;
   if (!current) return;
+  cancelPairing();
   room = undefined;
   joining = true;
-  clearTimeout(waitingTimer);
   benchController?.abort();
   fileController?.abort();
   stopAudio?.();
@@ -393,7 +406,7 @@ async function disconnect() {
   for (const target of [audioStatus, receiveStatus, fileStatus, benchStatus]) status(target, '');
   try {
     await current.leave();
-    status(roomStatus, 'Left the room. Select Join room to connect again.');
+    status(roomStatus, 'Left the room. Use a fresh invitation to reconnect.');
   } catch {
     status(roomStatus, 'Disconnected with a cleanup error. Reload if you have trouble rejoining.', true);
   } finally {
@@ -406,35 +419,18 @@ async function disconnect() {
 }
 
 function loadInvitation() {
-  if (!location.hash) return;
-  const fields = new URLSearchParams(location.hash.slice(1));
-  const id = fields.get('room');
-  const key = fields.get('secret');
-  if (id === null || key === null) return;
-  roomId.value = id.slice(0, 128);
-  secret.value = key.slice(0, 256);
-  relay.value = fields.get('relay')?.slice(0, 2048) ?? '';
+  if (!location.hash.startsWith('#hm3=')) return;
+  incoming.value = location.hash;
   history.replaceState(null, '', location.pathname + location.search);
-  renderSignalling(relay.value || undefined);
-  status(roomStatus, 'Invitation loaded. Select Join room to connect.');
+  status(roomStatus, 'Invitation loaded. Select Answer invitation.');
 }
-
 async function copyInvitation() {
-  if (!room) return;
-  const url = new URL(location.pathname, location.origin);
-  const params = new URLSearchParams({ room: roomId.value.trim(), secret: secret.value });
-  if (roomRelay) params.set('relay', roomRelay);
-  url.hash = params.toString();
   try {
-    await navigator.clipboard.writeText(url.href);
-    inviteFallback.hidden = true;
-    inviteLink.value = '';
-    status(roomStatus, 'Invitation copied. Share it only with people you want in this room.');
+    await navigator.clipboard.writeText(inviteLink.value);
+    status(roomStatus, 'Link copied.');
   } catch {
-    inviteLink.value = url.href;
-    inviteFallback.hidden = false;
     inviteLink.select();
-    status(roomStatus, 'Copy the selected invitation link and open it on another device.');
+    status(roomStatus, 'Copy the selected link manually.');
   }
 }
 
@@ -663,7 +659,7 @@ function exportResults() {
   const report = {
     version: __DEMO_VERSION__,
     revision: __DEMO_BUILD__,
-    signalling: roomRelay ? 'custom-websocket' : 'public-nostr',
+    pairing: 'local',
     secureContext: isSecureContext,
     webRTC: rtcAvailable,
     microphoneAvailable,
@@ -672,16 +668,16 @@ function exportResults() {
   download(new Blob([JSON.stringify(report, null, 2)], { type: 'application/json' }), 'peer-network-results.json');
 }
 
-roomForm.addEventListener('submit', event => { event.preventDefault(); void connect(); });
-buttons.create.addEventListener('click', () => {
-  roomId.value = `peer-${asId(9)}`;
-  secret.value = asId(32);
-  void connect();
-});
+roomForm.addEventListener('submit', event => { event.preventDefault(); void pair('join'); });
+buttons.create.addEventListener('click', () => void pair('create'));
+element('finish').addEventListener('click', () => void pair('finish'));
+element('cancel-pair').addEventListener('click', cancelPairing);
+for (const action of ['scan', 'play', 'listen'] as const) {
+  element(action).addEventListener('click', () => void device(action));
+}
 buttons.invite.addEventListener('click', () => { void copyInvitation(); });
 buttons.leave.addEventListener('click', () => { void disconnect(); });
 buttons.refresh.addEventListener('click', () => { void refreshStats(); });
-relay.addEventListener('change', () => renderSignalling(relay.value || undefined));
 fileTarget.addEventListener('change', updateControls);
 benchTarget.addEventListener('change', updateControls);
 fileInput.addEventListener('change', () => chooseFile(fileInput.files?.[0]));
@@ -733,7 +729,7 @@ window.addEventListener('online', () => {
 });
 
 element('version').textContent = `Peer Network ${__DEMO_VERSION__} · ${__DEMO_BUILD__}`;
-renderSignalling();
 loadInvitation();
+window.addEventListener('hashchange', loadInvitation);
 if (!rtcAvailable) status(roomStatus, 'This page needs a secure browser context with WebRTC and Web Crypto.', true);
 updateControls();

@@ -2,10 +2,10 @@ import {readFile} from 'node:fs/promises'
 import {fileURLToPath} from 'node:url'
 import {chromium, expect, test} from '@playwright/test'
 import {preview} from 'vite'
-import {startRelay} from './relay.mjs'
+
 
 test('built demo joins from a fragment, sends data and exports redacted results', async () => {
-  const {relay, url: relayUrl} = await startRelay()
+
   const site = await preview({
     configFile: fileURLToPath(new URL('../demo/vite.config.mjs', import.meta.url)),
     preview: {host: '127.0.0.1', port: 0}
@@ -18,18 +18,25 @@ test('built demo joins from a fragment, sends data and exports redacted results'
     const second = await browser.newContext({viewport: {width: 390, height: 844}, isMobile: true, hasTouch: true})
     const a = await first.newPage()
     const b = await second.newPage()
+    const sockets = []
+    for (const page of [a, b]) page.on('websocket', socket => sockets.push(socket.url()))
     await a.goto(base)
-    await a.getByText('Signalling settings').click()
-    await a.locator('#relay').fill(relayUrl)
-    await a.locator('#create').click()
-    await expect(a.locator('#room-state')).toHaveText('In room')
-    await a.locator('#invite').click()
-    await expect.poll(async () => await a.evaluate(() => navigator.clipboard.readText())).toContain('#room=')
-    const invitation = await a.evaluate(() => navigator.clipboard.readText())
-    expect(new URL(invitation).search).toBe('')
-    await b.goto(invitation)
-    expect(new URL(b.url()).hash).toBe('')
-    await b.locator('#join').click()
+    async function pair() {
+      await a.locator('#create').click()
+      await expect(a.locator('#invite-link')).toHaveValue(/#hm3=/)
+      await expect(a.locator('#qr')).toBeVisible()
+      await a.locator('#invite').click()
+      const invitation = await a.evaluate(() => navigator.clipboard.readText())
+      expect(new URL(invitation).search).toBe('')
+      await b.goto(invitation)
+      await expect(b.locator('#incoming')).toHaveValue(/#hm3=/)
+      expect(new URL(b.url()).hash).toBe('')
+      await b.locator('#join').click()
+      await expect(b.locator('#invite-link')).toHaveValue(/#hm3=/)
+      await a.locator('#incoming').fill(await b.locator('#invite-link').inputValue())
+      await a.locator('#finish').click()
+    }
+    await pair()
     await expect(a.locator('#peers li')).toHaveCount(1, {timeout: 30_000})
     await expect(b.locator('#peers li')).toHaveCount(1)
     expect(await b.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
@@ -48,16 +55,16 @@ test('built demo joins from a fragment, sends data and exports redacted results'
     await expect(a.locator('#bench-status')).toContainText('verified at', {timeout: 30_000})
     const [exported] = await Promise.all([a.waitForEvent('download'), a.locator('#export').click()])
     const report = await readFile(await exported.path(), 'utf8')
-    expect(JSON.parse(report)).toMatchObject({secureContext: true, signalling: 'custom-websocket'})
-    expect(report).not.toContain(relayUrl)
-    expect(report).not.toContain(await a.locator('#secret').inputValue())
+    expect(JSON.parse(report)).toMatchObject({secureContext: true, pairing: 'local'})
+    expect(sockets).toEqual([])
+    expect(report).not.toContain('#hm3=')
     expect(report).not.toContain('sample.bin')
     await b.locator('#tone').click()
     await expect(a.locator('#audio-list audio')).toHaveCount(1, {timeout: 15_000})
     await a.locator('#leave').click()
     await expect(b.locator('#peers li')).toHaveCount(0, {timeout: 15_000})
     await expect(b.locator('#stop-audio')).toBeDisabled()
-    await a.locator('#join').click()
+    await pair()
     await expect(b.locator('#tone')).toBeEnabled({timeout: 30_000})
     await b.locator('#tone').click()
     await expect(a.locator('#audio-list audio')).toHaveCount(1, {timeout: 15_000})
@@ -65,6 +72,6 @@ test('built demo joins from a fragment, sends data and exports redacted results'
   } finally {
     await browser.close()
     await site.close()
-    await relay.close()
+
   }
 })

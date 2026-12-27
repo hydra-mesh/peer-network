@@ -1,8 +1,6 @@
-import {randomBytes} from 'node:crypto';
 import {setTimeout as delay} from 'node:timers/promises';
 import {expect, test} from '@playwright/test';
-import {connect, echo, fixture, join, open, peersOf, poll, setupBrowsers} from './browser-fixture.mjs';
-import {startRelay} from './relay.mjs';
+import {connect, echo, fixture, join, open, pair, peersOf, poll, setupBrowsers} from './browser-fixture.mjs';
 
 setupBrowsers();
 
@@ -79,45 +77,35 @@ test(`browser-only mesh with pipelines, audio and bulk (${engines.join(', ')})`,
   expect(fixture.errors).toEqual([]);
 });
 
-test('room survives creator close and signalling outage, then accepts late join', async () => {
-  const a = await open();
-  const b = await open();
-  const c = await open();
-  const aId = await join(a);
-  const bId = await join(b);
-  const cId = await join(c);
-  await poll(() => peersOf(b)).toEqual([aId, cId].sort());
-
-  const port = fixture.relay.address().port;
-  await fixture.relay.close();
-  await expect(echo(b, cId, ['signalling offline'])).resolves.toEqual(['signalling offline']);
+test('room survives founder loss and accepts a late join through a surviving peer', async () => {
+  const [a, b, c] = await Promise.all([open(), open(), open()]);
+  const {ids: [, bId, cId]} = await connect([a, b, c]);
   await a.browser.close();
   await poll(() => peersOf(b)).toEqual([cId]);
   await expect(echo(b, cId, {roomStillUp: true})).resolves.toEqual({roomStillUp: true});
-
-  const {relay} = await startRelay({port});
-  fixture.relay = relay;
   const d = await open();
   const dId = await join(d);
+  await pair(b, d);
   await poll(() => peersOf(d)).toEqual([bId, cId].sort());
-  await expect(echo(c, dId, {afterRestart: true})).resolves.toEqual({afterRestart: true});
+  await expect(echo(c, dId, 'introduced')).resolves.toBe('introduced');
   await c.page.evaluate(() => window.networkTest.leave());
   await poll(() => peersOf(b)).toEqual([dId]);
   const cRejoinedId = await join(c);
+  expect(cRejoinedId).not.toBe(cId);
+  await pair(d, c);
   await poll(() => peersOf(b)).toEqual([cRejoinedId, dId].sort());
-  expect(fixture.errors).toEqual([]);
 });
 
-test('authentication, bounded payloads, and RPC cancellation and timeout', async () => {
+test('reject unrelated pairing answers and bound RPC, cancellation and payloads', async () => {
   const [a, b, stranger] = await Promise.all([open(), open(), open()]);
   const {ids: [, bId]} = await connect([a, b]);
-  const failedAuth = await stranger.page.evaluate(options =>
-    window.networkTest.join(options).then(() => null, error => error.code), {
-    ...fixture.credentials,
-    secret: randomBytes(24).toString('base64url'),
-    waitForPeerMs: 3500,
-  });
-  expect(['authentication', 'timeout']).toContain(failedAuth);
+  await join(stranger);
+  const invite = await b.page.evaluate(() => window.networkTest.room.createInvitation());
+  const answer = await stranger.page.evaluate(value => window.networkTest.room.acceptInvitation(value), invite);
+  await a.page.evaluate(() => window.networkTest.room.createInvitation());
+  await expect(a.page.evaluate(value => window.networkTest.room.acceptAnswer(value), answer)).rejects.toThrow();
+  for (const {page} of [a, b, stranger]) await page.evaluate(() => window.networkTest.room.cancelPairing());
+  expect(await peersOf(stranger)).toEqual([]);
   expect(await peersOf(a)).toEqual([bId]);
 
   const result = await a.page.evaluate(async target => {
@@ -201,13 +189,13 @@ async function interrupt(a, b, target, drop) {
   }
 }
 
-/** Check the peer list at notification time, even if discovery already reconnected both peers. */
-async function verifyPresence({page}, peerId, returned) {
+/** Re-pairing the same two rooms preserves identity. Recreating a room issues a fresh ID. */
+async function verifyPresence({page}, peerId, priorId) {
   await poll(() => peersOf({page})).toEqual([peerId]);
   const events = await page.evaluate(() => window.networkTest.events.filter(e => e.type !== 'reconnecting'));
-  expect(events).toEqual(returned ? [
-    {type: 'left', peerId, count: 0},
-    {type: 'reconnected', peerId, count: 1},
+  expect(events).toEqual(priorId ? [
+    {type: 'left', peerId: priorId, count: 0},
+    {type: priorId === peerId ? 'reconnected' : 'joined', peerId, count: 1},
   ] : [{type: 'joined', peerId, count: 1}]);
   await page.evaluate(() => window.networkTest.resetRound());
 }
@@ -218,11 +206,12 @@ for (const engine of new Set(engines)) {
     const [a, b] = await Promise.all([open(), open(engine)]);
     if (engine === 'webkit') await b.page.locator('main').click();
     if (engine === 'firefox') await b.page.evaluate(() => { window.networkTest.fakeMicrophone = true; });
-    const {ids: [aId, bId]} = await connect([a, b]);
+    const {ids: [aId, initialId]} = await connect([a, b]);
+    let bId = initialId, priorId;
 
     for (let cycle = 0; cycle <= 3; cycle++) {
-      await verifyPresence(a, bId, cycle > 0);
-      await verifyPresence(b, aId, cycle === 1);
+      await verifyPresence(a, bId, priorId);
+      await verifyPresence(b, aId, cycle === 1 ? aId : undefined);
       await exchange(a, bId, cycle);
       await exchange(b, aId, cycle);
       await Promise.all([verifyRound(a, bId, cycle), verifyRound(b, aId, cycle)]);
@@ -230,12 +219,19 @@ for (const engine of new Set(engines)) {
 
       const drop = cycle === 0;
       await interrupt(a, b, bId, drop);
-      if (!drop) {
-        await poll(() => peersOf(a)).toEqual([]);
-        expect(await peersOf(b)).toEqual([]);
-        await b.page.evaluate(() => window.networkTest.stopTrack());
-        expect(await join(b)).toBe(bId);
+      priorId = bId;
+      for (const node of [a, b]) {
+        await poll(() => peersOf(node)).toEqual([]);
+        await poll(() => node.page.evaluate(() => window.networkTest.resources())).toEqual({connections: 0, channels: 0});
       }
+      await expect(a.page.evaluate(target => window.networkTest.room.send('offline', 0, {target})
+        .catch(error => error.code), bId)).resolves.toBe('disconnected');
+      if (!drop) {
+        await b.page.evaluate(() => window.networkTest.stopTrack());
+        bId = await join(b);
+        expect(bId).not.toBe(priorId);
+      }
+      await pair(a, b);
     }
     await Promise.all([a, b].map(({page}) => page.evaluate(() => window.networkTest.leave())));
     expect(fixture.errors).toEqual([]);
@@ -260,7 +256,8 @@ test('recovery endurance with blocked reads and concurrent RPC', async () => {
   test.skip(process.env.PEER_NETWORK_ENDURANCE !== '1', 'Run with PEER_NETWORK_ENDURANCE=1');
   test.setTimeout(600_000);
   const [a, b] = await Promise.all([open(), open()]);
-  const {ids: [aId, bId]} = await connect([a, b]);
+  const {ids: [aId, initialId]} = await connect([a, b]);
+  let bId = initialId;
   const latencies = [];
   const recovery = [];
   let blocked = 0;
@@ -278,7 +275,8 @@ test('recovery endurance with blocked reads and concurrent RPC', async () => {
     const loss = performance.now();
     await b.page.evaluate(() => window.networkTest.leave());
     await poll(() => peersOf(a)).toEqual([]);
-    expect(await join(b)).toBe(bId);
+    bId = await join(b);
+    await pair(a, b);
     await poll(() => Promise.all([peersOf(a), peersOf(b)])).toEqual([[bId], [aId]]);
     if (round) recovery.push(performance.now() - loss);
 
@@ -314,4 +312,34 @@ test('recovery endurance with blocked reads and concurrent RPC', async () => {
     rejoinP95Ms: p95(recovery), elapsedMs: performance.now() - start});
   expect(blocked).toBe(0);
   expect(fixture.errors).toEqual([]);
+});
+
+test('simultaneous live track publication, removal and reuse keep the data channel alive', async () => {
+  const nodes = await Promise.all([open(), open()]);
+  const {ids} = await connect(nodes);
+  for (let cycle = 0; cycle < 3; cycle++) {
+    await Promise.all(nodes.map(({page}, i) =>
+      page.evaluate(id => window.networkTest.sendTrack(id), ids[1 - i])));
+    for (const [i, node] of nodes.entries()) {
+      await poll(() => node.page.evaluate(() => {
+        const t = window.networkTest;
+        const latest = t.streams.at(-1);
+        return {
+          from: latest?.peerId,
+          metadata: latest?.metadata,
+          live: latest?.stream.getAudioTracks().some(track => !track.muted && track.readyState === 'live'),
+        };
+      })).toEqual({from: ids[1 - i], metadata: {source: 'synthetic'}, live: true});
+      const packets = () => node.page.evaluate(async () => (await window.networkTest.inboundAudio()).received);
+      const initial = await packets();
+      await poll(packets).toBeGreaterThan(initial);
+      expect(await echo(node, ids[1 - i], cycle)).toBe(cycle);
+    }
+    await Promise.all(nodes.map(({page}) => page.evaluate(() => window.networkTest.stopTrack())));
+    for (const {page} of nodes) {
+      await poll(() => page.evaluate(() =>
+        window.networkTest.receivers.every(track => track.muted || track.readyState === 'ended'))).toBe(true);
+      expect(await page.evaluate(() => window.networkTest.errors)).toEqual([]);
+    }
+  }
 });

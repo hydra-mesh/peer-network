@@ -1,10 +1,9 @@
-import {joinRoom as joinPublicRoom} from '@trystero-p2p/nostr'
-import {joinRoom as joinPrivateRelayRoom, type Room as TransportRoom, type RoomError as TransportError} from '@trystero-p2p/ws-relay'
+import {Transport} from './transport.js'
 import {
   asBytes, assertActive, assertTopic, bounded, expectSize, integerIn,
   isRecord, isTopic, maxMessageBytes, maxProbeBytes, receivedPayload
 } from './protocol.js'
-import {assertCallback, assertOptions, assertPeerId, signallingEndpoints} from './validation.js'
+import {assertCallback, assertOptions, assertPeerId} from './validation.js'
 import {Transfers} from './transfer.js'
 import {
   NetworkError, type AudioFrame, type FileSource, type JoinOptions, type Json,
@@ -17,6 +16,14 @@ import {
 export * from './types.js'
 
 export interface Room {
+  /** Return a URL fragment. Keep this endpoint open until paired. */
+  createInvitation(): Promise<string>
+  /** Accept a fragment or URL and return the answer fragment. */
+  acceptInvitation(invitation: string): Promise<string>
+  /** Apply an answer. Wait for onPeer before sending. */
+  acceptAnswer(answer: string): Promise<void>
+  /** Cancel unfinished manual attempts without disconnecting active peers. */
+  cancelPairing(): void
   readonly peerId: string
   readonly userId: string
   readonly peers: readonly Peer[]
@@ -54,8 +61,6 @@ export interface Room {
   leave(): Promise<void>
 }
 
-const appId = 'hydra-mesh:peer-network:v1'
-const activeRooms = new Set<string>()
 const maxQueuedBytes = 2 * 1024 ** 2
 const maxAudioBytes = 4096
 const maxActions = 64
@@ -95,21 +100,6 @@ class Listeners<T> {
   }
 }
 
-function transportError(error: TransportError): NetworkError {
-  switch (error.code) {
-    case 'decrypt-failed':
-    case 'handshake-failed':
-      return new NetworkError('authentication', 'A peer could not authenticate using the room invitation')
-    case 'relay-failed':
-      return new NetworkError('signalling', 'A signalling relay could not be reached')
-    case 'room-full':
-    case 'banned':
-      return new NetworkError('rejected', 'A peer could not join the room')
-    default:
-      return new NetworkError('disconnected', 'A peer connection could not be established or was lost')
-  }
-}
-
 function toSendError(error: unknown, signal: AbortSignal): Error {
   if (signal.aborted) assertActive(signal)
   if (isRecord(error) && error.kind === 'timeout') return new NetworkError('timeout', 'Send timed out')
@@ -145,17 +135,16 @@ class WebRtcRoom implements Room {
   private closing?: Promise<void>
 
   constructor(
-    private readonly transport: TransportRoom,
+    private readonly transport: Transport,
     readonly peerId: string,
     readonly userId: string,
-    private readonly release: () => void
   ) {
     const {signal} = this.lifetime
-    this.messagesAction = transport.makeAction<Payload>('hn-message')
-    this.rpc = transport.makeAction<Payload, Payload>('hn-request', {kind: 'request'})
-    this.cancelRpc = transport.makeAction<Payload>('hn-cancel')
-    this.audio = transport.makeAction<Payload>('hn-audio')
-    this.transfers = new Transfers(transport.makeAction<Payload, Json>('hn-transfer', {kind: 'request'}), signal)
+    this.messagesAction = transport.makeAction('hn-message')
+    this.rpc = transport.makeAction('hn-request')
+    this.cancelRpc = transport.makeAction('hn-cancel')
+    this.audio = transport.makeAction('hn-audio')
+    this.transfers = new Transfers(transport.makeAction('hn-transfer'), signal)
 
     this.messagesAction.onReceive(({byteLength, metadata}) => byteLength <= maxMessageBytes &&
       isRecord(metadata) && isTopic(metadata.topic), {signal})
@@ -220,8 +209,13 @@ class WebRtcRoom implements Room {
     }, {signal})
     transport.onPeerJoin(({peerId, userId}) => this.observe(peerId, userId), {signal, replay: true})
     transport.onPeerLeave(({peerId}) => this.depart(peerId), {signal})
-    transport.onError(error => this.errors.emit(transportError(error)), {signal})
+    transport.onError(error => this.errors.emit(error), {signal})
   }
+
+  createInvitation() { return this.transport.mesh.createInvitation() }
+  acceptInvitation(value: string) { return this.transport.mesh.acceptInvitation(value) }
+  acceptAnswer(value: string) { return this.transport.mesh.acceptAnswer(value) }
+  cancelPairing() { this.transport.mesh.cancelPairing() }
 
   private listenerError() {
     this.errors.emit(new NetworkError('rejected', 'An application listener failed'))
@@ -530,80 +524,21 @@ class WebRtcRoom implements Room {
     this.audioStreams.clear()
     this.transfers.close()
     this.monitors.clear()
-    try {
-      await this.transport.leave()
-    } finally {
-      this.release()
-    }
+    this.transport.leave()
   }
 }
 
-/** Open a local endpoint, optionally waiting for an authenticated peer. */
-export async function joinRoom(options: JoinOptions): Promise<Room> {
+
+/** Create an isolated local endpoint. No network discovery or permissions on import. */
+export function connect(options: JoinOptions = {}): Room {
   assertOptions(options)
-  const {roomId, secret, iceServers, rtcPolyfill, waitForPeerMs = 0} = options
-  if (typeof roomId !== 'string' || roomId.trim().length === 0 || roomId.length > 256 ||
-    typeof secret !== 'string' || !/^[A-Za-z0-9_-]{32,128}$/.test(secret) ||
-    !integerIn(waitForPeerMs, 0, 120_000)) {
-    throw new NetworkError('invalid', 'Expected a room ID and a 32–128 character base64url invitation secret')
+  if (Object.keys(options).some(key => key !== 'rtc') ||
+    (options.rtc !== undefined && typeof options.rtc !== 'function')) {
+    throw new NetworkError('invalid', 'Expected only an optional WebRTC constructor')
   }
-  const urls = signallingEndpoints(options)
-  if ((!rtcPolyfill && typeof RTCPeerConnection === 'undefined') ||
-    typeof WebSocket === 'undefined' || !globalThis.crypto?.subtle) {
-    throw new NetworkError('unsupported', 'WebRTC, WebSocket and Web Crypto are required in a secure context')
+  if (!options.rtc && typeof RTCPeerConnection === 'undefined') {
+    throw new NetworkError('unsupported', 'WebRTC is unavailable')
   }
-  if (activeRooms.has(roomId)) throw new NetworkError('busy', 'This runtime already has an open endpoint in the room')
-  const signal = AbortSignal.any([AbortSignal.timeout(waitForPeerMs || defaultDeadline), ...(options.signal ? [options.signal] : [])])
-  assertActive(signal)
-  activeRooms.add(roomId)
-  const release = () => { activeRooms.delete(roomId) }
-  let transport: TransportRoom | undefined
-  let room: Room | undefined
-  try {
-    const config = {
-      appId, password: secret, identity: 'none' as const, rtcPolyfill,
-      maxReceiveBytes: 2 * 1024 ** 2,
-      // Host-only discovery has no STUN/TURN fallback if a later candidate is missed.
-      // Include host candidates in the initial offer and answer for these rooms.
-      trickleIce: iceServers?.length !== 0,
-      rtcConfig: {iceServers}
-    }
-    transport = urls
-      ? joinPrivateRelayRoom({...config, relayConfig: {urls}}, roomId)
-      : joinPublicRoom(config, roomId)
-    let earlyAuthError: NetworkError | undefined
-    const unlisten = transport.onError(error => {
-      if (error.code === 'decrypt-failed' || error.code === 'handshake-failed') earlyAuthError = transportError(error)
-    }, {signal})
-    const self = await bounded(transport.getSelf(), signal)
-    room = new WebRtcRoom(transport, self.peerId, self.userId, release)
-    unlisten()
-    if (waitForPeerMs && !room.peers.length) {
-      const pendingRoom = room
-      let offPeer: Unsubscribe = () => {}
-      let offError: Unsubscribe = () => {}
-      try {
-        if (earlyAuthError) throw earlyAuthError
-        await bounded(new Promise<void>((resolve, reject) => {
-          offPeer = pendingRoom.onPeer(() => resolve())
-          offError = pendingRoom.onError(error => {
-            if (error.code === 'authentication') reject(error)
-          })
-        }), signal)
-      } finally {
-        offPeer()
-        offError()
-      }
-    }
-    return room
-  } catch (error) {
-    try {
-      if (room) await room.leave()
-      else await transport?.leave()
-    } finally {
-      release()
-    }
-    if (error instanceof NetworkError) throw error
-    throw new NetworkError('signalling', 'Could not initialize the room')
-  }
+  const transport = new Transport(options.rtc)
+  return new WebRtcRoom(transport, transport.mesh.me, transport.mesh.me)
 }

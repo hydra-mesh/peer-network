@@ -1,12 +1,9 @@
-import { joinRoom as joinPublicRoom } from '@trystero-p2p/nostr';
-import { joinRoom as joinPrivateRelayRoom } from '@trystero-p2p/ws-relay';
+import { Transport } from './transport.js';
 import { asBytes, assertActive, assertTopic, bounded, expectSize, integerIn, isRecord, isTopic, maxMessageBytes, maxProbeBytes, receivedPayload } from './protocol.js';
-import { assertCallback, assertOptions, assertPeerId, signallingEndpoints } from './validation.js';
+import { assertCallback, assertOptions, assertPeerId } from './validation.js';
 import { Transfers } from './transfer.js';
 import { NetworkError } from './types.js';
 export * from './types.js';
-const appId = 'hydra-mesh:peer-network:v1';
-const activeRooms = new Set();
 const maxQueuedBytes = 2 * 1024 ** 2;
 const maxAudioBytes = 4096;
 const maxActions = 64;
@@ -46,20 +43,6 @@ class Listeners {
         this.listeners.clear();
     }
 }
-function transportError(error) {
-    switch (error.code) {
-        case 'decrypt-failed':
-        case 'handshake-failed':
-            return new NetworkError('authentication', 'A peer could not authenticate using the room invitation');
-        case 'relay-failed':
-            return new NetworkError('signalling', 'A signalling relay could not be reached');
-        case 'room-full':
-        case 'banned':
-            return new NetworkError('rejected', 'A peer could not join the room');
-        default:
-            return new NetworkError('disconnected', 'A peer connection could not be established or was lost');
-    }
-}
 function toSendError(error, signal) {
     if (signal.aborted)
         assertActive(signal);
@@ -76,7 +59,6 @@ class WebRtcRoom {
     transport;
     peerId;
     userId;
-    release;
     lifetime = new AbortController();
     observed = new Map();
     recent = new Map();
@@ -96,17 +78,16 @@ class WebRtcRoom {
     actionsQueued = 0;
     handling = 0;
     closing;
-    constructor(transport, peerId, userId, release) {
+    constructor(transport, peerId, userId) {
         this.transport = transport;
         this.peerId = peerId;
         this.userId = userId;
-        this.release = release;
         const { signal } = this.lifetime;
         this.messagesAction = transport.makeAction('hn-message');
-        this.rpc = transport.makeAction('hn-request', { kind: 'request' });
+        this.rpc = transport.makeAction('hn-request');
         this.cancelRpc = transport.makeAction('hn-cancel');
         this.audio = transport.makeAction('hn-audio');
-        this.transfers = new Transfers(transport.makeAction('hn-transfer', { kind: 'request' }), signal);
+        this.transfers = new Transfers(transport.makeAction('hn-transfer'), signal);
         this.messagesAction.onReceive(({ byteLength, metadata }) => byteLength <= maxMessageBytes &&
             isRecord(metadata) && isTopic(metadata.topic), { signal });
         this.messagesAction.onMessage((data, { metadata, peerId, userId }) => {
@@ -174,8 +155,12 @@ class WebRtcRoom {
         }, { signal });
         transport.onPeerJoin(({ peerId, userId }) => this.observe(peerId, userId), { signal, replay: true });
         transport.onPeerLeave(({ peerId }) => this.depart(peerId), { signal });
-        transport.onError(error => this.errors.emit(transportError(error)), { signal });
+        transport.onError(error => this.errors.emit(error), { signal });
     }
+    createInvitation() { return this.transport.mesh.createInvitation(); }
+    acceptInvitation(value) { return this.transport.mesh.acceptInvitation(value); }
+    acceptAnswer(value) { return this.transport.mesh.acceptAnswer(value); }
+    cancelPairing() { this.transport.mesh.cancelPairing(); }
     listenerError() {
         this.errors.emit(new NetworkError('rejected', 'An application listener failed'));
     }
@@ -499,90 +484,19 @@ class WebRtcRoom {
         this.audioStreams.clear();
         this.transfers.close();
         this.monitors.clear();
-        try {
-            await this.transport.leave();
-        }
-        finally {
-            this.release();
-        }
+        this.transport.leave();
     }
 }
-/** Open a local endpoint, optionally waiting for an authenticated peer. */
-export async function joinRoom(options) {
+/** Create an isolated local endpoint. No network discovery or permissions on import. */
+export function connect(options = {}) {
     assertOptions(options);
-    const { roomId, secret, iceServers, rtcPolyfill, waitForPeerMs = 0 } = options;
-    if (typeof roomId !== 'string' || roomId.trim().length === 0 || roomId.length > 256 ||
-        typeof secret !== 'string' || !/^[A-Za-z0-9_-]{32,128}$/.test(secret) ||
-        !integerIn(waitForPeerMs, 0, 120_000)) {
-        throw new NetworkError('invalid', 'Expected a room ID and a 32–128 character base64url invitation secret');
+    if (Object.keys(options).some(key => key !== 'rtc') ||
+        (options.rtc !== undefined && typeof options.rtc !== 'function')) {
+        throw new NetworkError('invalid', 'Expected only an optional WebRTC constructor');
     }
-    const urls = signallingEndpoints(options);
-    if ((!rtcPolyfill && typeof RTCPeerConnection === 'undefined') ||
-        typeof WebSocket === 'undefined' || !globalThis.crypto?.subtle) {
-        throw new NetworkError('unsupported', 'WebRTC, WebSocket and Web Crypto are required in a secure context');
+    if (!options.rtc && typeof RTCPeerConnection === 'undefined') {
+        throw new NetworkError('unsupported', 'WebRTC is unavailable');
     }
-    if (activeRooms.has(roomId))
-        throw new NetworkError('busy', 'This runtime already has an open endpoint in the room');
-    const signal = AbortSignal.any([AbortSignal.timeout(waitForPeerMs || defaultDeadline), ...(options.signal ? [options.signal] : [])]);
-    assertActive(signal);
-    activeRooms.add(roomId);
-    const release = () => { activeRooms.delete(roomId); };
-    let transport;
-    let room;
-    try {
-        const config = {
-            appId, password: secret, identity: 'none', rtcPolyfill,
-            maxReceiveBytes: 2 * 1024 ** 2,
-            // Host-only discovery has no STUN/TURN fallback if a later candidate is missed.
-            // Include host candidates in the initial offer and answer for these rooms.
-            trickleIce: iceServers?.length !== 0,
-            rtcConfig: { iceServers }
-        };
-        transport = urls
-            ? joinPrivateRelayRoom({ ...config, relayConfig: { urls } }, roomId)
-            : joinPublicRoom(config, roomId);
-        let earlyAuthError;
-        const unlisten = transport.onError(error => {
-            if (error.code === 'decrypt-failed' || error.code === 'handshake-failed')
-                earlyAuthError = transportError(error);
-        }, { signal });
-        const self = await bounded(transport.getSelf(), signal);
-        room = new WebRtcRoom(transport, self.peerId, self.userId, release);
-        unlisten();
-        if (waitForPeerMs && !room.peers.length) {
-            const pendingRoom = room;
-            let offPeer = () => { };
-            let offError = () => { };
-            try {
-                if (earlyAuthError)
-                    throw earlyAuthError;
-                await bounded(new Promise((resolve, reject) => {
-                    offPeer = pendingRoom.onPeer(() => resolve());
-                    offError = pendingRoom.onError(error => {
-                        if (error.code === 'authentication')
-                            reject(error);
-                    });
-                }), signal);
-            }
-            finally {
-                offPeer();
-                offError();
-            }
-        }
-        return room;
-    }
-    catch (error) {
-        try {
-            if (room)
-                await room.leave();
-            else
-                await transport?.leave();
-        }
-        finally {
-            release();
-        }
-        if (error instanceof NetworkError)
-            throw error;
-        throw new NetworkError('signalling', 'Could not initialize the room');
-    }
+    const transport = new Transport(options.rtc);
+    return new WebRtcRoom(transport, transport.mesh.me, transport.mesh.me);
 }

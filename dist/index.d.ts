@@ -1,6 +1,14 @@
 import { NetworkError, type AudioFrame, type FileSource, type JoinOptions, type Json, type Message, type NetworkStats, type Payload, type Peer, type PeerEvent, type ProbeOptions, type ProbeResult, type ReceivedAudioFrame, type ReceivedAudioStream, type Request, type RequestOptions, type SendOptions, type TransferOffer, type TransferOptions, type TransferSink, type Unsubscribe } from './types.js';
 export * from './types.js';
 export interface Room {
+    /** Return a URL fragment. Keep this endpoint open until paired. */
+    createInvitation(): Promise<string>;
+    /** Accept a fragment or URL and return the answer fragment. */
+    acceptInvitation(invitation: string): Promise<string>;
+    /** Apply an answer. Wait for onPeer before sending. */
+    acceptAnswer(answer: string): Promise<void>;
+    /** Cancel unfinished manual attempts without disconnecting active peers. */
+    cancelPairing(): void;
     readonly peerId: string;
     readonly userId: string;
     readonly peers: readonly Peer[];
@@ -39,5 +47,5 @@ export interface Room {
     /** Release this endpoint and its subscriptions before joining again. */
     leave(): Promise<void>;
 }
-/** Open a local endpoint, optionally waiting for an authenticated peer. */
-export declare function joinRoom(options: JoinOptions): Promise<Room>;
+/** Create an isolated local endpoint. No network discovery or permissions on import. */
+export declare function connect(options?: JoinOptions): Room;

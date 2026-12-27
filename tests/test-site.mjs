@@ -1,14 +1,31 @@
+import {createServer} from 'node:http';
+import {once} from 'node:events';
 import {fileURLToPath} from 'node:url';
-import {createServer} from 'vite';
+import {build} from 'vite';
 
-export async function startTestSite() {
-  const site = await createServer({
+// Use a static bundle. Even with HMR disabled, the Vite dev client opens
+// a WebSocket that would mask the dependency these tests guard against.
+async function bundle() {
+  const result = await build({
     root: fileURLToPath(new URL('../', import.meta.url)),
     configFile: false,
-    optimizeDeps: {entries: ['tests/browser.html']},
-    server: {host: '127.0.0.1', port: 0, hmr: false, watch: null},
+    logLevel: 'error',
+    build: {write: false, rolldownOptions: {input: 'tests/browser.html'}},
   });
-  await site.listen();
-  const address = site.httpServer.address();
-  return {site, url: `http://127.0.0.1:${address.port}/tests/browser.html`};
+  return new Map(result.output.map(file =>
+    ['/' + file.fileName, file.type === 'asset' ? file.source : file.code]));
+}
+
+let assets;
+export async function startTestSite() {
+  const files = await (assets ??= bundle());
+  const site = createServer((request, response) => {
+    const file = files.get(request.url);
+    if (!file) return response.writeHead(404).end();
+    const type = request.url.endsWith('.html') ? 'text/html' : 'text/javascript';
+    response.writeHead(200, {'Content-Type': type}).end(file);
+  });
+  site.listen(0, '127.0.0.1');
+  await once(site, 'listening');
+  return {site, url: `http://127.0.0.1:${site.address().port}/tests/browser.html`};
 }

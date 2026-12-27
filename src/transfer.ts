@@ -1,6 +1,6 @@
 import {sha256} from '@noble/hashes/sha2.js'
 import {bytesToHex} from '@noble/hashes/utils.js'
-import type {RequestAction} from '@trystero-p2p/ws-relay'
+import type {Action} from './transport.js'
 import {assertCallback, assertSource} from './validation.js'
 import {
   asBytes, assertActive, bounded, chunkBytes, integerIn, isRecord, maxFileBytes, maxProbeBytes
@@ -55,7 +55,7 @@ export class Transfers {
   private outgoing = new Map<string, AbortController>()
   private accept?: OfferHandler
 
-  constructor(private readonly action: RequestAction<Payload, Json>, private readonly signal: AbortSignal) {
+  constructor(private readonly action: Action, private readonly signal: AbortSignal) {
     action.onReceive(({byteLength, metadata, kind}) => {
       if (kind === 'response') return byteLength <= 1024
       return isRecord(metadata) && (

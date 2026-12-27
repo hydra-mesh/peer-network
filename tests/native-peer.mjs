@@ -1,5 +1,15 @@
-import {joinRoom} from '../dist/index.js';
+import {connect} from '@hydra-mesh/peer-network';
 import {RTCPeerConnection} from 'werift';
+
+// werift has its own fallback server even when iceServers is empty.
+class LocalRTC extends RTCPeerConnection {
+  constructor(config) {
+    if (config?.iceServers?.length !== 0 || config.iceUseDefaultStunServer !== false) {
+      throw Error('Expected host-only WebRTC with werift default STUN disabled');
+    }
+    super(config);
+  }
+}
 
 let room;
 const receipts = [];
@@ -12,8 +22,11 @@ const bytesAt = (offset, length) =>
   Uint8Array.from({length}, (_, index) => (Math.imul(offset + index, 17) ^ ((offset + index) >>> 9)) & 255);
 
 const operations = {
-  async join(options) {
-    room = await joinRoom({...options, rtcPolyfill: RTCPeerConnection, iceServers: []});
+  createInvitation: () => room.createInvitation(),
+  acceptInvitation: value => room.acceptInvitation(value),
+  acceptAnswer: value => room.acceptAnswer(value),
+  join() {
+    room = connect({rtc: LocalRTC});
     room.handleRequest('echo', ({data}) => data);
     room.onMessage(({peerId, topic, data}) => messages.push({peerId, topic, data}));
     room.onAudioFrame(({peerId, timestamp, data}) => frames.push({peerId, timestamp, bytes: [...data]}));

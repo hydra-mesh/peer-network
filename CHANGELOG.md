@@ -2,6 +2,6 @@
 
 ## Unreleased
 
-- Install the ESM library and TypeScript declarations directly from Git with lifecycle scripts disabled. Include the MIT license and third-party notices in archives.
-- Verify packages on Node 22, test Git and tarball consumers on Node 24, check full meshes of up to six Chromium participants and verify recovery from invalid TURN credentials.
-- Document signalling, TURN, security reporting and GitHub release procedures.
+- Breaking change for all participants. Replace shared room credentials and hosted discovery with local two-way pairing through `connect()`. See the [migration guide](README.md#migration-from-the-earlier-room-api).
+- Add QR and acoustic package exports, automatic introductions and bounded mesh repair. The demo uses these public imports.
+- Move application traffic to a direct WebRTC transport, with coordinated live audio negotiation. Retain staged file verification, RPC deadlines and explicit resume.

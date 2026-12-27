@@ -23,29 +23,33 @@
         <span class="state" id="room-state" data-state="idle">Disconnected</span>
       </div>
       <form id="room-form">
-        <fieldset id="credentials">
-          <div class="field-grid">
-            <label>Room ID<input id="room-id" name="room" required maxlength="128" autocapitalize="off" spellcheck="false" autocomplete="off"></label>
-            <label>Invitation secret<input id="secret" name="secret" required type="password" maxlength="256" autocapitalize="off" spellcheck="false" autocomplete="off"></label>
-          </div>
-          <details>
-            <summary>Signalling settings</summary>
-            <label>Custom WebSocket relay URL <input id="relay" name="relay" type="url" placeholder="wss://relay.example.org" autocapitalize="off" spellcheck="false" autocomplete="off"></label>
-            <p class="hint">Leave blank to use the public relay configuration. All devices need the same relay configuration.</p>
-          </details>
-        </fieldset>
+        <p>Keep this page open. Create an invitation, share it with one person on your Wi-Fi and apply their answer here.</p>
         <div class="actions">
-          <button type="submit" class="primary" id="join">Join room</button>
-          <button type="button" id="create">Create room</button>
-          <button type="button" id="invite" disabled>Copy invitation</button>
+          <button type="button" class="primary" id="create">Create invitation</button>
           <button type="button" id="leave" disabled>Leave room</button>
         </div>
+        <div id="invite-fallback" hidden>
+          <label><span id="out-label">Share this link</span><input id="invite-link" readonly autocomplete="off"></label>
+          <div class="actions">
+            <button type="button" id="invite">Copy link</button>
+            <button type="button" id="play">Play sound</button>
+          </div>
+          <img id="qr" style="max-width:100%" alt="Scan to pair">
+        </div>
+        <label>Incoming invitation or answer<input id="incoming" maxlength="8192" autocomplete="off" spellcheck="false" placeholder="Paste a link, scan or listen"></label>
+        <div class="actions">
+          <button type="button" id="scan">Scan QR</button>
+          <button type="button" id="listen">Listen for 5 seconds</button>
+          <button type="button" id="cancel-pair">Cancel pairing</button>
+        </div>
+        <video id="camera" muted playsinline hidden style="max-width:100%"></video>
+        <div class="actions">
+          <button type="submit" class="primary" id="join">Answer invitation</button>
+          <button type="button" id="finish">Apply answer</button>
+        </div>
       </form>
-      <div id="invite-fallback" hidden>
-        <label>Invitation link<input id="invite-link" readonly autocomplete="off"></label>
-      </div>
-      <p class="hint" id="signalling"></p>
-      <p class="status" id="room-status" role="status">Create a room or open an invitation from another device.</p>
+      <p class="hint">Only pair with trusted people. Each link expires after 90 seconds. Use one sound at a time.</p>
+      <p class="status" id="room-status" role="status">Ready for local pairing.</p>
     </section>
 
     <section class="panel" aria-labelledby="peers-heading">
@@ -128,7 +132,7 @@
         <summary>Multi-device test checklist</summary>
         <ol>
           <li>Open this HTTPS page on Windows, Linux, macOS and a phone. Keep at least three devices on the same Wi-Fi for the first test.</li>
-          <li>Create a room on one device. Copy its invitation and open the link on each other device, then select <strong>Join room</strong>. Check the peer list and refresh connection stats.</li>
+          <li>Create an invitation and open it on the other device. Choose <strong>Answer invitation</strong> and return the answer to the original page. Check the peer list and refresh connection stats.</li>
           <li>Send a broadcast, then target one peer. Send a test file in each direction and save it after verification.</li>
           <li>Share a test tone, then run a mixed traffic test. Use the receiver’s audio controls if its browser requires a tap to start playback.</li>
           <li>Close the original device’s tab and verify that the other devices can still exchange messages. Briefly disconnect a remaining device from Wi-Fi while its page stays open. Reconnect Wi-Fi, watch peer status and send another message.</li>
@@ -142,7 +146,7 @@
 
     <footer>
       <p id="version"></p>
-      <p>Use synthetic data in public demo rooms. Messages, files and audio are exchanged between peers. The demo has no analytics or recording.</p>
+      <p>Use synthetic data in the demo. Messages, files and audio are exchanged between peers. The demo has no analytics or recording.</p>
     </footer>
   </main>
   <script type="module" src="/src/main.ts"></script>

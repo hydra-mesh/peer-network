@@ -1,5 +1,5 @@
 import {integerIn, isRecord} from './protocol.js'
-import {NetworkError, type FileSource, type JoinOptions} from './types.js'
+import {NetworkError, type FileSource} from './types.js'
 
 /** Fail before registering a handler or submitting work to the transport. */
 export function assertCallback(value: unknown) {
@@ -28,28 +28,4 @@ export function assertSource(source: FileSource, limit: number) {
     !integerIn(source.size, 0, limit) || typeof source.read !== 'function') {
     throw new NetworkError('invalid', 'Expected a file name, size in bytes and range reader')
   }
-}
-
-/** Accept one or more ICE URLs per server. The RTC implementation checks connectivity. */
-function validIceServer(server: RTCIceServer) {
-  const urls = Array.isArray(server?.urls) ? server.urls : [server?.urls]
-  return urls.length > 0 && urls.every(url => typeof url === 'string' && /^(stuns?|turns?):\S+$/i.test(url))
-}
-
-/** Validate relay and RTC configuration before constructing the signalling transport. */
-export function signallingEndpoints(options: JoinOptions) {
-  const {signallingUrls, iceServers, rtcPolyfill} = options
-  if (rtcPolyfill !== undefined && typeof rtcPolyfill !== 'function') {
-    throw new NetworkError('invalid', 'Expected a WebRTC constructor')
-  }
-  if (iceServers !== undefined && (!Array.isArray(iceServers) || !iceServers.every(validIceServer))) {
-    throw new NetworkError('invalid', 'Expected an array of STUN or TURN servers')
-  }
-  if (signallingUrls === undefined) return undefined
-  const urls = Array.isArray(signallingUrls) ? [...new Set(signallingUrls)] : []
-  if (!urls.length || urls.length > 8 || urls.some(url =>
-    typeof url !== 'string' || !/^wss?:\/\//i.test(url) || url.includes('#') || !URL.canParse(url))) {
-    throw new NetworkError('invalid', 'Provide one to eight WebSocket signalling URLs')
-  }
-  return urls
 }

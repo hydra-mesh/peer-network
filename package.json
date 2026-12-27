@@ -9,6 +9,14 @@
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
+    },
+    "./qr": {
+      "types": "./dist/qr.d.ts",
+      "import": "./dist/qr.js"
+    },
+    "./acoustic": {
+      "types": "./dist/acoustic.d.ts",
+      "import": "./dist/acoustic.js"
     }
   },
   "types": "./dist/index.d.ts",
@@ -26,7 +34,6 @@
     "test": "npm run build && node --test tests/unit/*.test.mjs",
     "test:browser": "playwright test --config tests/playwright.config.mjs",
     "test:native": "node --test tests/native.test.mjs",
-    "relay": "node tests/relay.mjs",
     "test:consumer": "node tests/consumer.mjs",
     "test:scale": "npm run test:browser -- scale.spec.mjs",
     "test:package": "node tests/package.mjs && publint --strict",
@@ -37,16 +44,17 @@
   },
   "dependencies": {
     "@noble/hashes": "2.5.1",
-    "@trystero-p2p/nostr": "0.27.0",
-    "@trystero-p2p/ws-relay": "0.27.0"
+    "@zxing/library": "0.23.0",
+    "jsqr": "1.4.0",
+    "qrcode": "1.5.4"
   },
   "devDependencies": {
     "@playwright/test": "1.66.1",
+    "@types/qrcode": "1.5.6",
     "publint": "0.3.25",
     "typescript": "5.9.3",
     "vite": "8.4.6",
-    "werift": "0.29.4",
-    "ws": "8.23.4"
+    "werift": "0.29.4"
   },
   "homepage": "https://hydra-mesh.github.io/peer-network/",
   "author": "Sander van Damme",

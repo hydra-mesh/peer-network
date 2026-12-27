@@ -1,6 +1,7 @@
-import {joinRoom} from '@hydra-mesh/peer-network';
+import {connect} from '@hydra-mesh/peer-network';
 
 const channels = new Map();
+const connections = new Set();
 const hostMdns = /(\s)[^\s]+\.local( \d+ typ host\b)/g;
 const localAddress = address => window.peerNetworkTestLoopbackIce
   ? address.replace(hostMdns, (_, space, rest) => `${space}127.0.0.1${rest}`)
@@ -8,8 +9,15 @@ const localAddress = address => window.peerNetworkTestLoopbackIce
 
 class ObservedRTC extends RTCPeerConnection {
   constructor(config) {
-    super(window.testRelayOnly ? {...config, iceTransportPolicy: 'relay'} : config);
+    super(config);
+    if (this.getConfiguration().iceServers.length) throw Error('Expected host-only WebRTC');
+    connections.add(this);
     this.addEventListener('datachannel', ({channel}) => this.observe(channel));
+  }
+
+  close() {
+    connections.delete(this);
+    super.close();
   }
 
   createDataChannel(...args) {
@@ -39,6 +47,9 @@ class ObservedRTC extends RTCPeerConnection {
   }
 }
 
+// Match the two ends of an RTCPeerConnection using its public negotiated
+// description. No peer IDs or implementation details from the Room are needed.
+const fingerprint = description => description?.sdp.match(/^a=fingerprint:.*$/m)?.[0];
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 const sample = index => (Math.imul(index, 17) ^ (index >>> 9)) & 255;
 const bytesAt = (offset, length) =>
@@ -56,12 +67,8 @@ const harness = window.networkTest = {
     this.written = this.streamDelay = 0;
   },
 
-  async join(options) {
-    const room = this.room = await joinRoom({
-      iceServers: [],
-      rtcPolyfill: ObservedRTC,
-      ...options,
-    });
+  join() {
+    const room = this.room = connect({rtc: ObservedRTC});
     this.resetRound();
     this.pending = 0;
     this.errors = [];
@@ -124,24 +131,37 @@ const harness = window.networkTest = {
     return room.peerId;
   },
 
+  resources() {
+    return {connections: connections.size, channels: channels.size};
+  },
+
   peers() {
     return this.room.peers.filter(peer => peer.state === 'connected').map(peer => peer.peerId).sort();
   },
 
-  /** Read the browser's cumulative RTP counters for the active audio receiver. */
+  /** Chromium may retain a stopped SSRC in the report after republishing. */
   async inboundAudio() {
-    for (const pc of channels.values()) {
+    let received = 0, lost = 0;
+    for (const pc of connections) {
       for (const entry of (await pc.getStats()).values()) {
         if (entry.type === 'inbound-rtp' && entry.kind === 'audio') {
-          return {received: entry.packetsReceived, lost: entry.packetsLost};
+          received += entry.packetsReceived;
+          lost += entry.packetsLost;
         }
       }
     }
-    return {received: 0, lost: 0};
+    return {received, lost};
   },
 
-  dropConnections() {
-    for (const channel of channels.keys()) if (channel.readyState === 'open') channel.close();
+  fingerprints() {
+    return [...connections].map(pc => fingerprint(pc.localDescription)).filter(Boolean);
+  },
+
+  dropConnections(remotes) {
+    for (const [channel, pc] of channels) {
+      if (remotes && !remotes.includes(fingerprint(pc.remoteDescription))) continue;
+      if (channel.readyState === 'open') channel.close();
+    }
   },
 
   async leave() {
@@ -195,7 +215,7 @@ const harness = window.networkTest = {
     if (checkDuplicate) {
       const duplicate = await this.room.addAudioTrack(this.track, {target})
         .then(() => 'unexpected success', error => error.code);
-      const senders = [...channels.values()].flatMap(pc => pc.getSenders());
+      const senders = [...connections].flatMap(pc => pc.getSenders());
       return {duplicate, attached: senders.filter(s => s.track === this.track).length};
     }
   },

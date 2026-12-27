@@ -65,6 +65,7 @@ jobs:
       - run: npm run demo:build
       - run: npx tsc -p demo/tsconfig.json
       - run: npx playwright install --with-deps chromium firefox webkit
+      - run: node tests/media-browser.mjs
       - run: npm run test:browser
         env:
           PEER_NETWORK_LOOPBACK_ICE: '1'
@@ -89,11 +90,6 @@ jobs:
           diff -qr artifacts/tar artifacts/unpacked
           diff -qr dist artifacts/tar/package/dist
           PEER_NETWORK_ARCHIVE="$(realpath artifacts/*.tgz)" npm run test:consumer
-      - name: Check TURN-only connectivity and invalid credentials
-        run: |
-          sudo systemctl mask coturn.service
-          sudo apt-get install -y --no-install-recommends coturn
-          sh scripts/turn-test.sh
       - if: github.event_name == 'push'
         uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5
         with:

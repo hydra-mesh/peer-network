@@ -1,67 +1,67 @@
-# Reproducing room recovery
+# Testing serverless pairing and recovery
 
-See [stress and fault injection](STRESS.md) for generated inputs, saturation and loss tests.
+## Public contract
 
-## What counts as recovery
+Each process imports `connect` from `@hydra-mesh/peer-network`. A creates an invitation, B accepts it and A accepts B's answer. The fixture copies these strings using Playwright or child-process IPC. For a group of N participants it supplies only N−1 links. The other links must appear through in-band introductions.
 
-Start from the [public contract](../README.md#join-a-room). Discovery is best effort. A peer can remain listed while ICE detects loss. A transient `reconnecting` can clear on the same connection. After `left`, wait for a connected peer and use its current ID. A recent returning ID can produce `reconnected` even though its connection is new. Await `leave()` before opening another endpoint in the same runtime.
+A transient `reconnecting` can clear on the same connection. Presence can lag a silent loss until the heartbeat or ICE detects it. A third connected peer can introduce two disconnected peers. After losing every path, exchange fresh pairing strings. Re-pairing two surviving rooms preserves IDs and may emit `reconnected`. Calling `connect()` again creates a fresh identity. Use the new ID for targeted operations and publish tracks again. No messages are replayed.
 
-| Fault or input | What to check on both sides |
+| Fault or input | Assertions |
 | --- | --- |
-| Close B's data channel during an 8 MiB send and a running RPC | A reports `transfer-interrupted` and `indeterminate`. B aborts one partial sink and its handler signal fires. Both see zero peers on `left`, then one on `reconnected`. |
-| B explicitly leaves and joins twice | B's closed room is empty. The new room sees A as `joined`. A sees departure and return. A targeted send to an absent ID fails with `disconnected`. |
+| Close data channels during an 8 MiB send and a running RPC | A reports `transfer-interrupted` and `indeterminate`. B aborts one partial sink and its handler signal fires. Both see zero peers on departure. Neither has an open connection or channel. |
+| B explicitly leaves and returns twice | A observes each departure. Sending to the departed ID fails with `disconnected`. The new rooms see each other as `joined` after pairing. |
 | Exchange before loss and after each return | Each direction gets one numbered message, one echo response, a verified 300,000-byte file, a 640-byte PCM frame and one live unmuted remote track. Old receiver tracks end. Reuse a live source, invoke the old unsubscribe, attempt duplicate publication and count one attached sender. |
-| Kill a CLI process during an accepted RPC | The browser request settles within the 2 s deadline plus 3 s scheduling tolerance. Presence can lag. Wait for removal, start a new process and check fresh delivery under its new ID. |
-| Cancel discovery, stall a file read, delay or reject sink publication | Reopen the room, check relay subscription count and local callback retention, retry immediately and observe only one publication outcome. |
+| Drop one edge in a triangle | After three cuts during stalled writes and RPC, the other route still works, the broken edge heals without a new invitation and a new file can be sent while the old write remains blocked. |
+| Split six browsers | Each subgroup still works independently. Reunite via one, two or three bridges. Verify exact peer IDs and counts of open connections. |
+| Simulate a paused tab | CDP halts JavaScript for 9.4 s. A synthetic freeze/resume notification preserves the link. A silent pause requires re-pairing. This is a controlled suspension, not a physical sleep test. |
+| Kill a CLI process during an accepted RPC | The browser request settles within the 2 s deadline plus 3 s scheduling tolerance. Wait for removal, start a new process and check fresh delivery under its new ID. |
 
 ## Run locally
 
-Use Node 22+ and Git. From the repository root run the [development commands](../README.md#develop-and-verify). For the full local CI browser fixture use `PEER_NETWORK_LOOPBACK_ICE=1 npm run test:browser`. The following commands isolate recovery checks after installation, build and browser setup.
+Use Node 22+ and Git. From the repository root run the following in a POSIX shell.
 
 ```sh
-node --test tests/unit/lifecycle.test.mjs
-PEER_NETWORK_LOOPBACK_ICE=1 npm run test:browser -- -g 'repeated channel' --repeat-each=3
-node --test --test-name-pattern 'Chromium recovers' tests/native.test.mjs
-PEER_NETWORK_ENDURANCE=1 PEER_NETWORK_LOOPBACK_ICE=1 npm run test:browser -- -g endurance
+npm ci
+npx playwright install --with-deps chromium firefox webkit
+npm test
+npm run demo:build
+npm run test:browser
+npm run test:native
+npm run test:browser -- -g 'repeated channel' --repeat-each=3
+PEER_NETWORK_STRESS=1 npm run test:browser -- tests/topology.spec.mjs
+PEER_NETWORK_SIZES=2,4,6,8,12,16 npm run test:scale
+```
+
+The HTTP fixture serves a static Vite production build on loopback. Browser tests reject external HTTP requests and WebSockets and check that the injected WebRTC constructor gets no ICE servers. The Node fixture also checks the explicit opt-out from werift's default STUN service. These are checks on application behaviour, not a packet capture of every browser background service.
+
+Chromium and Firefox use explicit host-address preferences. Playwright WebKit grants virtual microphone access, briefly opens a synthetic device and stops its tracks to make local candidates available. The optional `PEER_NETWORK_LOOPBACK_ICE=1` replaces remote .local addresses with loopback inside the test constructor only. Use this override exclusively on one host. It cannot provide missing candidates or validate real mDNS.
+
+See [stress and fault injection](STRESS.md), [loss and resume](NETWORK.md) and [mid-file changes](VARIABLE.md) for optional network runs. The benchmark-only comparisons can disable transfer policy negotiation to exercise their reference modes. Normal tests use the package's public API.
+
+## Automated results
+
+Linux x64, Node 24.22.3, Playwright 1.66.1, Chromium 161.0.8219.4, Firefox 162.0.1 and WebKit 27.2. The following cases passed locally without the loopback ICE override.
+
+- Chromium paired with each of Chromium, Firefox and WebKit for three interruptions per pairing. The three-engine mesh transferred 4 MiB bidirectionally with 240 PCM frame deliveries and 25 echo samples. The test also checks an active audio track. Firefox uses a virtual capture device in the recovery test. Other senders use Web Audio.
+- Three Node processes formed a mesh using werift 0.29.4. One Chromium and two Node processes exchanged files and RPC in both directions. The browser also recovered after two explicit departures and a process kill. This covers PCM in Node, while live RTP track publication is a browser test.
+- Chromium groups of 2, 4, 6, 8, 12 and 16 participants exchanged all-to-all broadcasts and RPCs. The 8, 12 and 16 runs built 28, 66 and 120 links respectively and completed 56, 132 and 240 directed RPCs. They also checked shutdown. The elapsed time for complete mesh formation was approximately 2.94, 4.96 and 5.49 s in those three runs. These are single-host observations under concurrent load. RPC timings in this test include Playwright control overhead.
+
+## Optional longer runs
+
+Run only when scheduled for explicit endurance or large-file qualification.
+
+```sh
+PEER_NETWORK_ENDURANCE=1 npm run test:browser -- -g endurance
 PEER_NETWORK_TEST_1GIB=1 npm run test:browser -- -g 'optional 1 GiB'
 ```
 
-The CI workflow runs the short tests on PRs. In Actions → CI → Run workflow, enable **Include recovery endurance and the 1 GiB transfer** for the long tests. Read the browser step log for timings and the native jobs for process events. Each command propagates its exit code. The separate Pages workflow deploys the demo from main.
-
-## Local review results
-
-Baseline `1be9574`, Debian 13 x64, AMD EPYC 9V74 (5 visible CPUs, quota 4), Node 24.22.3, Playwright 1.66.1, Trystero 0.27.0, local WebSocket relay. Clean install, build, typecheck, lint, demo build and typecheck, 5 unit, 5 default browser and 2 native tests passed with the CI loopback fixture. The unmodified three-engine mesh timed out on the Firefox/WebKit leg without loopback mDNS mapping. This host also needed WebKit shared libraries. Install with `npx playwright install --with-deps chromium firefox webkit` on a supported host. The README Git install and fresh JS and strict TS Vite projects exchanged an echo in Chromium. The consumer test uses the local Git HEAD by default. Set `PEER_NETWORK_GIT_SPEC=github:hydra-mesh/peer-network#<full-sha>` to test a pushed revision.
-
-**Automated browsers.** Chromium 161.0.8219.4 paired with another Chromium, Firefox 162.0.1 and Playwright WebKit 27.2. Three runs per pair passed (27 interruptions). Firefox used a fake capture device, the others a Web Audio oscillator. These checks measure track state and attachment, not acoustic output. Transport warnings during forced loss did not prevent subsequent delivery. On the baseline a late unsubscribe removed the new sender, a duplicate publication could also remove the original, and the demo kept sharing after its last listener left. The updated demo stops its own source and permits sharing again.
-
-**Browser and CLI.** Linux Chromium and Node with werift 0.29.4 passed two explicit departures and a process kill. The survivor observed `joined → left → reconnected → left → reconnected → reconnecting → left → joined`. All three interrupted calls settled as `indeterminate`. Four bidirectional rounds passed with distinct messages, RPC, files of 262145–262148 bytes and PCM16. Stock Node lacks global `MediaStream`, so this does not cover native RTP audio.
-
-## Endurance method
-
-Two independent Chromium processes run one warm-up and 100 measured departures. B leaves while A's source read is pending. After rejoin A retries a 262145-byte file before releasing the old reader. If blocked, the test records the failure, releases the reader and retries to finish the measurement. Each round checks one verified receipt, 25 batches of eight parallel echoes and zero reserved application bytes after drain. Rejoin time includes Playwright polling from leave through mutual presence. RPC time is measured inside Chromium. Both p95s use nearest rank. These are single-host observations, not latency guarantees or heap measurements.
-
-| Sequential runs | Blocked first retries | Correct echoes | RPC p95 | Rejoin p95 | Measured time |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| `1be9574` | 100/100 | 20,000 | 3.2 ms | 211 ms | 26.34 s |
-| Fixed | 0/100 | 20,000 | 3.8 ms | 161 ms | 25.74 s |
-
-Both runs drained to zero queued bytes every round. The change fixes first-attempt correctness. The timing differences from one pair of runs do not establish a speedup. A separate 1 GiB synthetic transfer passed byte verification.
-
-To reproduce the baseline in a separate worktree, copy the new browser spec and harness over the old tests, keeping the original library:
-
-```sh
-git worktree add --detach ../recovery-base 1be9574
-cp tests/browser.spec.mjs tests/browser-fixture.mjs tests/browser-harness.js ../recovery-base/tests/
-(cd ../recovery-base && npm ci && PEER_NETWORK_ENDURANCE=1 PEER_NETWORK_LOOPBACK_ICE=1 npm run test:browser -- -g endurance)
-```
-
-The baseline should exit nonzero at the blocked count assertion. The fixed build should exit zero.
+Two independent Chromium processes run one warm-up and 100 measured departures. B leaves while A's source read is pending. After re-pairing A retries a 262145-byte file before releasing the old reader. Each round checks one verified receipt, 25 batches of eight parallel echoes and zero reserved application bytes after drain. Rejoin time includes pairing and Playwright polling. This short cycle test does not qualify the package for a day-long session.
 
 ## Physical devices — untested
 
-No second physical device, microphone pair or real Safari was available. Use the [HTTPS demo](https://hydra-mesh.github.io/peer-network/) after deployment or serve the built `demo/dist` over trusted HTTPS. Keep both pages in the foreground.
+Open the [HTTPS demo](https://hydra-mesh.github.io/peer-network/) after deployment or serve the built demo over trusted HTTPS. Keep both devices on the same Wi-Fi and the pages in the foreground.
 
-1. On A select **Create room** and **Copy invitation**. Open it privately on B and select **Join room**. Exchange numbered messages and use **Ping** (an RPC) both ways.
-2. Share a test tone and start a synthetic file up to 32 MiB. Disable B's Wi-Fi and cellular data during progress. Note both peer lists, sound and transfer status. Wait for confirmed departure. No partial file should become available to save. A short outage may recover before departure.
-3. Restore connectivity. If needed use **Leave room** and **Join room** on B. Expect one peer per device. Repeat messages and Ping, restart the file from zero, save and compare it. Stop any previous sharing and share again. Check for one audible tone, then silence after stopping. Swap roles and repeat twice.
-4. Use **Export redacted results** on both devices. Record OS, browser, network, observed transitions and elapsed times separately. If discovery fails, verify signalling and try a network that permits direct ICE.
+1. On A create an invitation. Open or paste the invitation on B. Return B's answer to A and complete pairing. Exchange numbered messages and an echo in both directions.
+2. Share a test tone and start a synthetic transfer. Disable B's Wi-Fi and cellular data during progress. Note both peer lists, sound and transfer status. Wait for confirmed departure. No partial file should become available to save.
+3. Restore Wi-Fi and exchange fresh pairing strings. Repeat the messages, restart the transfer and publish audio again. Stop playback and check for silence. Swap roles and repeat twice.
+4. Repeat with the router's internet uplink disconnected after loading the assets. Record physical devices, OS, browser, network and events separately from automation. If pairing fails, check host candidates, mDNS reachability and wireless client isolation.

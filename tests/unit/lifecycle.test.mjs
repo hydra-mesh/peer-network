@@ -1,10 +1,10 @@
 import {deepEqual, equal, rejects} from 'node:assert/strict'
-import {setImmediate, setTimeout as delay} from 'node:timers/promises'
+import {setImmediate} from 'node:timers/promises'
 import test from 'node:test'
 import {RTCPeerConnection} from 'werift'
-import {joinRoom} from '../../dist/index.js'
+import {connect} from '../../dist/index.js'
 import {Transfers} from '../../dist/transfer.js'
-import {startRelay} from '../relay.mjs'
+
 
 const target = 'returning-peer'
 const emptyFile = {name: 'empty', size: 0, read: () => { throw new Error('Empty file read') }}
@@ -88,18 +88,9 @@ test('failure to publish still aborts the staged sink exactly once', async () =>
   deepEqual(events, ['transfer-interrupted'])
 })
 
-test('cancelling discovery releases the room ID and relay subscriptions', {timeout: 10_000}, async t => {
-  const {relay, url} = await startRelay()
-  t.after(() => relay.close())
-  const config = {
-    roomId: crypto.randomUUID(), secret: 'a'.repeat(32),
-    signallingUrls: [url], iceServers: [], rtcPolyfill: RTCPeerConnection
-  }
-  const controller = new AbortController()
-  // Interrupt a real join after signalling starts, not just a pre-aborted call.
-  relay.wss.once('connection', socket => socket.once('message', () => controller.abort()))
-  await rejects(joinRoom({...config, signal: controller.signal, waitForPeerMs: 5000}), {code: 'aborted'})
-  const room = await joinRoom(config)
+test('leaving a local endpoint clears subscriptions', async () => {
+  const room = connect({rtc: RTCPeerConnection})
+  room.cancelPairing()
   // Check retention directly. Silence alone cannot distinguish a dormant callback from removal.
   room.onMessage(() => {})
   equal(room.messages.listeners.size, 1)
@@ -112,10 +103,7 @@ test('cancelling discovery releases the room ID and relay subscriptions', {timeo
   equal(room.messages.listeners.size, 0)
   await rejects(room.send('late', null), {code: 'closed'})
 
-  // Relay-side unsubscribe/close processing can lag the local leave promise.
-  const deadline = Date.now() + 2000
-  while (relay.getSubscriberCount() && Date.now() < deadline) await delay(20)
-  equal(relay.getSubscriberCount(), 0)
+  await rejects(room.createInvitation(), {code: "closed"})
 })
 
 test('late acceptance after disconnect releases the old sink without affecting a new transfer', async () => {

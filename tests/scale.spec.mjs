@@ -2,7 +2,9 @@ import {expect, test} from '@playwright/test';
 import {connect, echo, fixture, open, poll, setupBrowsers} from './browser-fixture.mjs';
 
 setupBrowsers();
-for (const size of [2, 4, 6]) {
+const sizes = (process.env.PEER_NETWORK_SIZES || '2,4,6').split(',').map(Number);
+for (const size of sizes) {
+  if (!Number.isInteger(size) || size < 2 || size > 17) throw Error('Expected mesh sizes from 2 to 17');
   test(`Chromium mesh with ${size} participants`, async () => {
     const nodes = await Promise.all(Array.from({length: size}, () => open()));
     const {ids, meshMs} = await connect(nodes);
@@ -24,11 +26,15 @@ for (const size of [2, 4, 6]) {
     }));
     const elapsed = performance.now() - start;
     latencies.sort((a, b) => a - b);
-    console.log(JSON.stringify({size, meshMs, elapsed, requests: latencies.length,
-      p95Ms: latencies[Math.ceil(latencies.length * .95) - 1]}));
+    const percentile = p => latencies[Math.ceil(latencies.length * p) - 1];
+    const counts = await Promise.all(nodes.map(({page}) => page.evaluate(() => window.networkTest.resources().connections)));
+    expect(counts).toEqual(nodes.map(() => size - 1));
+    console.log(JSON.stringify({size, meshMs, elapsed, requests: latencies.length, links: size * (size - 1) / 2,
+      p50Ms: percentile(.5), p95Ms: percentile(.95), p99Ms: percentile(.99)}));
     await Promise.all(nodes.map(({page}) => page.evaluate(() => window.networkTest.room.leave())));
     for (const {page} of nodes) {
       expect(await page.evaluate(() => window.networkTest.errors)).toEqual([]);
+      await poll(() => page.evaluate(() => window.networkTest.resources())).toEqual({connections: 0, channels: 0});
     }
     expect(fixture.errors).toEqual([]);
   });

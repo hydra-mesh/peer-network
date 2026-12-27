@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { open, setupBrowsers, connect, fixture, poll, peersOf } from './browser-fixture.mjs';
+import { open, setupBrowsers, connect, pair, fixture, poll, peersOf } from './browser-fixture.mjs';
 
 setupBrowsers();
 test('compare fixed and estimated RPC deadlines during blackouts', async () => {
@@ -54,6 +54,11 @@ test('compare fixed and estimated RPC deadlines during blackouts', async () => {
       await impair(loss, latency);
       const results = await requests;
       console.log('DEADLINE', JSON.stringify({ loss, latency, duration, results }));
+      if (duration === 11000) {
+        await poll(() => peersOf(a)).toEqual([]);
+        await poll(() => peersOf(b)).toEqual([]);
+        await pair(a, b);
+      }
       await poll(() => peersOf(a)).toEqual([target]);
       expect(
         await a.page.evaluate((target) => window.networkTest.room.request('echo', 0, { target }), target),

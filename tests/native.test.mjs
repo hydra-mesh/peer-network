@@ -1,25 +1,23 @@
 import {deepEqual, equal, ok} from 'node:assert/strict';
 import {fork} from 'node:child_process';
-import {randomBytes, randomUUID} from 'node:crypto';
 import {once} from 'node:events';
 import test from 'node:test';
 import {setTimeout as delay} from 'node:timers/promises';
 import {chromium} from 'playwright';
-import {startRelay} from './relay.mjs';
 import {startTestSite} from './test-site.mjs';
 
 const size = 768 * 1024;
 const harness = new URL('./native-peer.mjs', import.meta.url);
 
-async function fixture(t) {
-  const {relay, url} = await startRelay();
-  t.after(() => relay.close());
-  return {
-    roomId: randomUUID(),
-    secret: randomBytes(24).toString('base64url'),
-    signallingUrls: [url],
-  };
+async function pair(a, b) {
+  const invite = await a.call('createInvitation');
+  await a.call('acceptAnswer', await b.call('acceptInvitation', invite));
 }
+
+const browserPeer = page => ({
+  call: (method, value) => page.evaluate(({method, value}) =>
+    window.networkTest.room[method](value), {method, value}),
+});
 
 function spawnPeer(t) {
   const child = fork(harness);
@@ -76,8 +74,8 @@ function spawnPeer(t) {
       child.kill('SIGKILL');
       await closed;
     },
-    async join(options) {
-      const id = await call('join', options);
+    async join() {
+      const id = await call('join');
       joined = true;
       return id;
     },
@@ -96,9 +94,10 @@ async function untilEqual(read, expected) {
 }
 
 test('three independent Linux/macOS/Windows Node processes form a CLI-only mesh', {timeout: 80_000}, async t => {
-  const config = await fixture(t);
   const peers = [spawnPeer(t), spawnPeer(t), spawnPeer(t)];
-  const ids = await Promise.all(peers.map(peer => peer.join(config)));
+  const ids = await Promise.all(peers.map(peer => peer.join()));
+  await pair(peers[0], peers[1]);
+  await pair(peers[1], peers[2]);
   await Promise.all(peers.map((peer, index) =>
     untilEqual(() => peer.call('peers'), ids.filter((_, n) => n !== index).sort())));
   const [a, b, c] = peers;
@@ -123,13 +122,14 @@ async function openBrowser(t) {
 }
 
 test('one Chromium browser and two independent CLI peers use the same room', {timeout: 80_000}, async t => {
-  const config = await fixture(t);
   const {page, browser} = await openBrowser(t);
   const a = spawnPeer(t);
   const b = spawnPeer(t);
   const [aId, bId, browserId] = await Promise.all([
-    a.join(config), b.join(config), page.evaluate(config => window.networkTest.join(config), config),
+    a.join(), b.join(), page.evaluate(() => window.networkTest.join()),
   ]);
+  await pair(a, browserPeer(page));
+  await pair(browserPeer(page), b);
   await Promise.all([
     untilEqual(() => a.call('peers'), [bId, browserId].sort()),
     untilEqual(() => b.call('peers'), [aId, browserId].sort()),
@@ -210,12 +210,12 @@ async function interrupt(page, cli, cliId, crash) {
 }
 
 test('Chromium recovers after two CLI departures and a process crash during RPC', {timeout: 160_000}, async t => {
-  const config = await fixture(t);
   const {page} = await openBrowser(t);
   let cli = spawnPeer(t);
-  const browserId = await page.evaluate(options => window.networkTest.join(options), config);
+  const browserId = await page.evaluate(() => window.networkTest.join());
   for (let sequence = 1; sequence <= 4; sequence++) {
-    const cliId = await cli.join(config);
+    const cliId = await cli.join();
+    await pair(browserPeer(page), cli);
     await Promise.all([
       untilEqual(() => cli.call('peers'), [browserId]),
       untilEqual(() => page.evaluate(() => window.networkTest.peers()), [cliId]),
@@ -230,6 +230,6 @@ test('Chromium recovers after two CLI departures and a process crash during RPC'
   const events = await page.evaluate(() => window.networkTest.events.map(event => event.type));
   t.diagnostic(events.join(' → '));
   deepEqual(events.filter(type => type !== 'reconnecting'),
-    ['joined', 'left', 'reconnected', 'left', 'reconnected', 'left', 'joined']);
+    ['joined', 'left', 'joined', 'left', 'joined', 'left', 'joined']);
   await page.evaluate(() => window.networkTest.leave());
 });

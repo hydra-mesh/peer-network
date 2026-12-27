@@ -1,6 +1,6 @@
 import {setTimeout as delay} from 'node:timers/promises';
 import {expect, test} from '@playwright/test';
-import {connect, echo, fixture, join, open, peersOf, poll, setupBrowsers} from './browser-fixture.mjs';
+import {connect, echo, fixture, join, open, pair, peersOf, poll, setupBrowsers} from './browser-fixture.mjs';
 
 setupBrowsers();
 
@@ -150,6 +150,7 @@ test('RPC saturation, peer reload and recovery under simultaneous requests', asy
   await b.page.waitForFunction(() => window.networkTest !== undefined);
   const replacement = await join(b);
   expect(replacement).not.toBe(receiver);
+  await pair(a, b);
   await expect(pending).resolves.toEqual(Array(16).fill('indeterminate'));
   await poll(() => peersOf(a)).toEqual([replacement]);
   await poll(() => peersOf(b)).toEqual([sender]);
@@ -161,6 +162,7 @@ test('RPC saturation, peer reload and recovery under simultaneous requests', asy
 
 for (const engine of stress ? ['chromium', 'firefox', 'webkit'] : ['chromium']) {
   test(`seeded JSON and binary round trips including size boundaries (${engine})`, async () => {
+    if (stress) test.setTimeout(240_000);
     const [a, b] = await Promise.all([open(), open(engine)]);
     const {ids: [, target]} = await connect([a, b]);
     const rounds = stress ? 1000 : 20;
@@ -232,7 +234,7 @@ test('host-only peers can connect without follow-up ICE messages', async () => {
     // Simulate missing candidates sent separately from the offer and answer.
     RTCPeerConnection.prototype.addIceCandidate = async () => {};
   })));
-  const [, target] = await Promise.all(pair.map(participant => join(participant)));
+  const {ids: [, target]} = await connect(pair);
   for (const {page} of pair) {
     await poll(() => page.evaluate(() => window.initialCandidates.length)).toBeGreaterThan(0);
     expect(await page.evaluate(() => window.initialCandidates.every(Boolean))).toBe(true);
