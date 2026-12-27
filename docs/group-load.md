@@ -42,3 +42,16 @@ Four peers completed 24 directed file transfers and 24 echoes over both rounds. 
 Repeating the eight-peer scenario with the same four-transfer limit completed both rounds. All 112 directed files were verified and all 112 echoes and 1,344 PCM frame deliveries were observed. Each round had 56 active remote streams. RPC p95 was 991 ms before departure and 2,099 ms after return. Mixed traffic took 12.9 s and 18.9 s. The first run's interruption did not reproduce. These results leave the cause unresolved. They also show that all-to-all loading can incur long delays even when every operation succeeds.
 
 One additional run with `PEER_NETWORK_GROUP_LOAD=8 PEER_NETWORK_FILE_WAVE=1` completed all checks. RPC p95 was 157 ms and 61 ms. Mixed traffic took 20.7 s and 11.8 s. The two successful runs took roughly the same total mixed time. The lower concurrency run also formed its initial mesh much faster, before file scheduling began. This indicates differences in system load between runs. Alternate both limits over multiple independent trials before changing scheduling defaults.
+
+## Alternating trials
+
+The follow-up used four fresh eight-participant runs in order 4, 1, 1, 4. Every run passed before and after the departure of four participants. The original interruption remains in the record. Values are milliseconds.
+
+| Files per endpoint per wave | Mixed time before / after | RPC p95 before / after |
+|---:|---:|---:|
+| 4 | 6090 / 8768 | 652 / 1128 |
+| 1 | 16685 / 10245 | 335 / 1091 |
+| 1 | 7543 / 12765 | 704 / 563 |
+| 4 | 8555 / 13278 | 562 / 1912 |
+
+Four-way fan-out reduced the median mixed time from 11.51 to 8.66 seconds across the four phases for each setting. The median of phase RPC p95 values rose from 634 to 890 ms. Phase samples from the same run share a host and participants. Preserve application control over concurrency. For interactive groups, stagger files and handle a local busy response. No eight-peer service level is established.

@@ -44,7 +44,7 @@
   },
   "dependencies": {
     "@noble/hashes": "2.5.1",
-    "@zxing/library": "0.23.0",
+    "@zxing/library": "0.21.3",
     "jsqr": "1.4.0",
     "qrcode": "1.5.4"
   },

@@ -2,12 +2,43 @@
 import {chromium} from 'playwright'
 import {startTestSite} from '../tests/test-site.mjs'
 import assert from 'node:assert/strict'
+import {readFile,readdir} from 'node:fs/promises'
 import {performance} from 'node:perf_hooks'
 
-const lab = await startTestSite()
+import {layoutPlugin} from './layout.mjs'
+const layout = process.env.LAYOUT || 'shared'
+const minutes = Number(process.env.STAGE_MINUTES ?? 0)
+if (minutes !== 0) {
+  assert.equal(process.env.PEER_NETWORK_ENDURANCE, '1', 'A staged run requires explicit endurance opt-in')
+  assert.ok([15,60,240,720,1440,4320].includes(minutes), 'Unknown endurance stage')
+  assert.equal(layout, 'shared')
+}
+const lab = await startTestSite(layout === 'shared' ? undefined : [layoutPlugin(layout)])
 const browsers = [], pages = [], sessions = [], errors = [], result = []
 const start = performance.now()
 const percentile = (values, p) => values.toSorted((a,b) => a-b)[Math.ceil(values.length*p)-1]
+// Process totals are snapshots. A process that exits between samples is excluded from CPU deltas.
+async function processes(session) {
+  const {processInfo} = await session.send('SystemInfo.getProcessInfo')
+  const rows = await Promise.all(processInfo.map(async ({id,cpuTime}) => {
+    const row = {id,cpuTime}
+    if (process.platform === 'linux') {
+      try {
+        const path = '/proc/'+id
+        row.rssKiB = Number((await readFile(path+'/status','utf8')).match(/VmRSS:\s+(\d+)/)?.[1])
+        row.fds = (await readdir(path+'/fd')).length
+      } catch { /* Optional OS metrics may be restricted or the process may have exited. */ }
+    }
+    return row
+  }))
+  return rows
+}
+function processSummary(start,end) {
+  const sum = key => end.every(p=>Number.isFinite(p[key])) ? end.reduce((n,p)=>n+p[key],0) : null
+  const baseline = new Map(start.map(p=>[p.id,p.cpuTime]))
+  const cpuMs = end.reduce((n,p)=>n+(p.cpuTime-(baseline.get(p.id) ?? 0))*1000,0)
+  return {cpuMs,processes:end.length,rssKiB:sum('rssKiB'),fds:sum('fds')}
+}
 async function snapshot(cdp) {
   const values = (await cdp.send('Performance.getMetrics')).metrics
   return Object.fromEntries(values.filter(x => ['JSHeapUsedSize','TaskDuration','Nodes','JSEventListeners'].includes(x.name))
@@ -28,6 +59,7 @@ try {
     await cdp.send('Performance.enable')
   }
   const startupMs = Math.round(performance.now()-start)
+  const monitors = await Promise.all(browsers.map(b=>b.newBrowserCDPSession()))
   const loss = Number(process.env.LOSS ?? 0)
   const latency = Number(process.env.LATENCY ?? 0)
   const mib = Number(process.env.MIB ?? 4)
@@ -39,12 +71,24 @@ try {
       matchedNetworkConditions: [{urlPattern:'', packetLoss:loss, latency, downloadThroughput:-1, uploadThroughput:-1}]
     })
   }
-  for (const profile of process.env.SHORT ? ['idle','bulk'] : ['warmup','idle','bulk','contention','bulk','idle']) {
+  const stages = ['warmup','idle','bulk','contention','bulk','idle']
+  const started = performance.now()
+  const profiles = process.env.SHORT ? ['idle','bulk'] : stages
+  for (let pass = 0; minutes ? performance.now()-started < minutes*60000 : pass < profiles.length; pass++) {
+    const profile = minutes ? (pass ? stages[1+(pass-1)%5] : 'warmup') : profiles[pass]
+    const addedDelay = minutes && pass % 5 === 3 ? 25 : 0
+    if (minutes) {
+      await sessions[0].send('Network.enable')
+      await sessions[0].send('Network.emulateNetworkConditionsByRule', {
+        matchedNetworkConditions: [{urlPattern:'', packetLoss:loss, latency:latency+addedDelay, downloadThroughput:-1, uploadThroughput:-1}]
+      })
+    }
     const ids = await Promise.all(pages.map(p => p.evaluate(() => networkTest.join())))
     const invitation = await pages[0].evaluate(() => networkTest.room.createInvitation())
     const answer = await pages[1].evaluate(v => networkTest.room.acceptInvitation(v), invitation)
     await pages[0].evaluate(v => networkTest.room.acceptAnswer(v), answer)
     await Promise.all(pages.map(p => p.waitForFunction(() => networkTest.peers().length === 1)))
+    const initial = await Promise.all(monitors.map(processes))
     const before = await Promise.all(sessions.map(snapshot))
     // Simultaneous media negotiation in both directions.
     await Promise.all(pages.map((p,i) => p.evaluate(id => networkTest.sendTrack(id), ids[1-i])))
@@ -53,6 +97,13 @@ try {
       const t = networkTest, times = [], tasks = []
       const observer = new PerformanceObserver(list => tasks.push(...list.getEntries().map(e => e.duration)))
       observer.observe({entryTypes:['longtask']})
+      const lag = []
+      let last = performance.now()
+      const probe = setInterval(()=>{
+        const now = performance.now()
+        lag.push(Math.max(0,now-last-20))
+        last = now
+      },20)
       let worker, timer, url
       if (profile === 'contention') {
         url = URL.createObjectURL(new Blob([`
@@ -80,39 +131,53 @@ try {
           }
         }
         const [fileMs] = await Promise.all([transfer,echo(),t.sendFrames(48)])
-        return {fileMs,times,tasks}
+        return {fileMs,times,tasks,lag}
       } finally {
+        clearInterval(probe)
         clearInterval(timer)
         worker?.terminate()
         if (url) URL.revokeObjectURL(url)
         observer.disconnect()
       }
     },{target:ids[1-i],profile,mib})))
+    const final = await Promise.all(monitors.map(processes))
     for (const [i,page] of pages.entries()) {
       await page.waitForFunction(() => [...networkTest.audio.values()][0]?.length >= 48)
       const received = await page.evaluate(async () => {
         const records = [...networkTest.audio.values()][0]
-        return {gaps:records.slice(1).map((v,i)=>v.arrived-records[i].arrived), files:networkTest.received.length,
+        const drift = records.map(r=>r.arrived-r.timestamp)
+        const floor = Math.min(...drift)
+        return {excess:drift.map(d=>d-floor), gaps:records.slice(1).map((v,i)=>v.arrived-records[i].arrived), files:networkTest.received.length,
           rtp:await networkTest.inboundAudio(), errors:networkTest.errors}
       })
-      const {times,fileMs,tasks} = duration[i]
+      const {times,fileMs,tasks,lag} = duration[i]
       assert.equal(received.files, fileMs === null ? 0 : 1)
       assert.equal(received.gaps.length,47)
       assert.deepEqual(received.errors,[])
-      const {TaskDuration} = await snapshot(sessions[i])
+      const {TaskDuration,JSHeapUsedSize} = await snapshot(sessions[i])
       result.push({profile,endpoint:i,fileMs,rpcMs:[.5,.95,.99].map(p=>percentile(times,p)),
+        lateFrames:[40,100,200].map(limit=>received.excess.filter(d=>d>limit).length),
         frameGapMs:[.5,.95,.99].map(p=>percentile(received.gaps,p)),rtp:received.rtp,
-        mainThreadMs:(TaskDuration-before[i].TaskDuration)*1000,longTasks:tasks.length})
+        system:processSummary(initial[i],final[i]),heapBytes:JSHeapUsedSize,
+        lagMs:[.5,.95,.99].map(p=>percentile(lag,p)),mainThreadMs:(TaskDuration-before[i].TaskDuration)*1000,longTasks:tasks.length})
     }
     await Promise.all(pages.map(p=>p.evaluate(()=>networkTest.leave())))
     for (const [i,page] of pages.entries()) {
       await page.waitForFunction(()=>Object.values(networkTest.resources()).every(n=>!n))
+      const gcStart = performance.now()
       await sessions[i].send('HeapProfiler.collectGarbage')
+      result[result.length-2+i].forcedGcMs = performance.now()-gcStart
+      result[result.length-2+i].closedSystem = processSummary(final[i],await processes(monitors[i]))
       result[result.length-2+i].afterClose = await snapshot(sessions[i])
+    }
+    if (minutes) {
+      assert.deepEqual(errors,[])
+      console.log(JSON.stringify({version:browsers[0].version(),startupMs,pass,loss,latency:latency+addedDelay,mib,
+        elapsedMs:performance.now()-started,result:result.splice(0)}))
     }
   }
   assert.deepEqual(errors,[])
-  console.log(JSON.stringify({version:browsers[0].version(),startupMs,loss,latency,mib,result}, null, 2))
+  if (!minutes) console.log(JSON.stringify({layout,version:browsers[0].version(),startupMs,loss,latency,mib,result}, null, 2))
 } finally {
   await Promise.all(browsers.map(b=>b.close()))
   lab.site.close()

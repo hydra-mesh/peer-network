@@ -18,3 +18,19 @@ Use Node 22 or 24, npm and Git. Run `npm ci`, `npm run build` and `npx playwrigh
 Run performance comparisons on a quiet machine. Record the commit, browser build, seed, CPU limits, number of trials, network profile, percentile definition and failures. Compare both good and impaired paths, including recovery. Treat a faster file transfer with much worse audio gaps as a trade-off. Keep changing thresholds out of correctness tests until there are repeatable baselines.
 
 The [production checklist](https://github.com/hydra-mesh/peer-network/issues/5) tracks additional profiles, long-duration testing and device validation. The endurance switch is opt-in. Simulated cameras, microphones and browser profiles do not establish device support.
+
+## Diagnostic fixtures
+
+- [Lifecycle sequences](churn.md) replay 96 seeded actions in simulated channels.
+- [Transfer phases](phases.md) exercise lost acknowledgements and a virtual 8 GiB source.
+- [Acoustic comparison](ablation.md) compares first attempts and retries under five codec configurations.
+- [Process and channel measurements](BENCHMARK-REPORT.md) use separate Chromium processes.
+- The package job installs with strict engine checks on Node 22. The acoustic decoder needs only the Reed–Solomon modules. Keep their imports and browser bundle sizes under test when changing ZXing. Version 0.23.0 requires Node 24, so the lockfile uses 0.21.3.
+
+## Staged endurance plan
+
+Keep this workload disabled until the operator explicitly approves a duration. The staged harness checks both `PEER_NETWORK_ENDURANCE=1` and `STAGE_MINUTES` before starting. Use one stage at a time with `MIB=1 node benchmarks/run.mjs`, saving standard output as JSON Lines. Available durations are 15, 60, 240, 720, 1440 and 4320 minutes. Stop on the first correctness failure. Inspect logs before advancing. There is no automatic escalation to the next stage.
+
+The same two browsers open and close endpoints repeatedly. After warm-up, alternate idle, bulk, contention with 25 ms added latency, restored bulk and idle. Every pass includes synthetic RTP, PCM and RPC. Allow the last pass to finish. Discard warm-up and compare first and last quarters by profile for post-GC heap, listener counts, descriptors, timer drift, RPC tails, PCM gaps and file times. Compare repeated cold runs separately. The independent recovery fixture covers an interrupted reader and peer replacement. Recycling endpoints cannot qualify a single continuously open connection.
+
+Proposed performance review budget, advisory only. Run at least ten paired cold launches alternating baseline and candidate on the same idle machine. Report per-pass medians, median absolute deviations and failures. Investigate changes exceeding both 15% and three baseline median absolute deviations in file time, RPC p95 or PCM gap p95. Require zero corrupt payloads, wrong pairings and stale connections after explicit close. Treat timeouts as failures and report their count alongside successful timings. Do not use shared-runner timing as a release gate.

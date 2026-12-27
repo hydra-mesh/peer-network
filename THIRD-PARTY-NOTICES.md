@@ -266,6 +266,8 @@ THE SOFTWARE.
 
 ## @zxing/library, ZXing authors, Apache License 2.0
 
+The 0.21.3 package metadata says MIT. The distributed LICENSE and the Reed–Solomon source headers specify Apache License 2.0. We retain those notices here.
+
                                  Apache License
                            Version 2.0, January 2004
                         http://www.apache.org/licenses/

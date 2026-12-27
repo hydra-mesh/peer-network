@@ -5,10 +5,10 @@ import {build} from 'vite';
 
 // Use a static bundle. Even with HMR disabled, the Vite dev client opens
 // a WebSocket that would mask the dependency these tests guard against.
-async function bundle() {
+async function bundle(plugins = []) {
   const result = await build({
     root: fileURLToPath(new URL('../', import.meta.url)),
-    configFile: false,
+    configFile: false, plugins,
     logLevel: 'error',
     build: {write: false, rolldownOptions: {input: 'tests/browser.html'}},
   });
@@ -17,8 +17,8 @@ async function bundle() {
 }
 
 let assets;
-export async function startTestSite() {
-  const files = await (assets ??= bundle());
+export async function startTestSite(plugins) {
+  const files = await (plugins ? bundle(plugins) : (assets ??= bundle()));
   const site = createServer((request, response) => {
     const file = files.get(request.url);
     if (!file) return response.writeHead(404).end();

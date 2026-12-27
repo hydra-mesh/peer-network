@@ -13,7 +13,7 @@ docker run --rm --network none --cpus=2 --memory=1g -v "$PWD:/source:ro" \
     cd /work
     cp -R /source/package*.json /source/tsconfig.json /source/src /source/dist /source/tests /source/scripts /source/*.md /source/LICENSE .
     node -v
-    npm ci --ignore-scripts --offline --cache /cache --no-audit
+    npm ci --engine-strict --ignore-scripts --offline --cache /cache --no-audit
     npm run test:package
     npm run test:release
     npm test
