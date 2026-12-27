@@ -46,6 +46,38 @@ Linux x64, Node 24.22.3, Playwright 1.66.1, Chromium 161.0.8219.4, Firefox 162.0
 - Three Node processes formed a mesh using werift 0.29.4. One Chromium and two Node processes exchanged files and RPC in both directions. The browser also recovered after two explicit departures and a process kill. This covers PCM in Node, while live RTP track publication is a browser test.
 - Chromium groups of 2, 4, 6, 8, 12 and 16 participants exchanged all-to-all broadcasts and RPCs. The 8, 12 and 16 runs built 28, 66 and 120 links respectively and completed 56, 132 and 240 directed RPCs. They also checked shutdown. The elapsed time for complete mesh formation was approximately 2.94, 4.96 and 5.49 s in those three runs. These are single-host observations under concurrent load. RPC timings in this test include Playwright control overhead.
 
+The topology suite also includes a seeded state machine that checks membership, stale answers, cancellation and closed resources after each transition. Use `PEER_NETWORK_STRESS=1 PEER_NETWORK_SEED=12648430 npm run test:browser -- -g 'seeded pairing'` to reproduce the 32-step sequence. The Playwright step identifies the failing prefix and endpoint. The suspension test separately used the loopback override.
+
+### Impairment experiments
+
+Chromium DevTools applied one global WebRTC condition at the sender during an active audio track. At each step the test sent 20 echoes and verified a 262,145-byte file. A final total blackout expired a 500 ms RPC as `indeterminate`. Another echo and transfer completed after restoration.
+
+| Configured loss and latency | RTP received / lost | Echo p95 (ms) | File (ms) |
+| --- | ---: | ---: | ---: |
+| 0%, 0 ms | 148 / 0 | 51 | 297 |
+| 1%, 10 ms | 272 / 4 | 676 | 2,401 |
+| 5%, 25 ms | 389 / 12 | 500 | 4,520 |
+| Restored | 192 / 0 | 94 | 265 |
+
+The RTP counters confirm impairment of the audio path. They do not measure SCTP packet loss. A separate mixed test interrupted simultaneous transfers for 300, 1,800 and 3,500 ms while storage was slow. Each in-flight request exceeded its 150 ms deadline and both files completed after recovery.
+
+For the variable-network test a Chromium sender changed the conditions mid-file and restored them before the end. The fixed mode made a decision at startup, while the adaptive mode could revise that decision. Both used the same import and in-band negotiation. The timings are milliseconds to verification.
+
+| Receiver | 60 ms delay, fixed / adaptive | 5% loss + 50 ms, fixed / adaptive |
+| --- | ---: | ---: |
+| Chromium | 7,277 / 5,246 | 20,536 / 15,060 |
+| Firefox | 3,632 / 11,420 | 39,676 / 21,869 |
+| WebKit | 15,720 / 14,509 | 17,900 / 23,983 |
+
+These are single observations per mode while unrelated work also ran on the host. The initial sampling decision could change with machine load. For example, both Chromium loss runs stayed serial, so their apparent difference cannot be attributed to an adaptive switch. The comparison establishes verified delivery under variable conditions. More isolated repetitions are needed before tuning thresholds.
+
+```sh
+PEER_NETWORK_STRESS=1 npm run test:browser -- -g 'under packet loss|simultaneous uploads'
+for ENGINE in chromium firefox webkit; do
+  ENGINE=$ENGINE PEER_NETWORK_VARIABLE=delay,loss REPEATS=1 npm run test:browser -- tests/variable.spec.mjs
+done
+```
+
 ## Optional longer runs
 
 Run only when scheduled for explicit endurance or large-file qualification.

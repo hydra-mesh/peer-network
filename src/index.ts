@@ -102,6 +102,7 @@ class Listeners<T> {
 
 function toSendError(error: unknown, signal: AbortSignal): Error {
   if (signal.aborted) assertActive(signal)
+  if (error instanceof NetworkError) return error
   if (isRecord(error) && error.kind === 'timeout') return new NetworkError('timeout', 'Send timed out')
   return new NetworkError('disconnected', 'Send did not complete locally')
 }
@@ -169,6 +170,7 @@ class WebRtcRoom implements Room {
       if (!handler || this.handling >= 16) throw new NetworkError('rejected', 'Request handler unavailable')
       const {timeoutMs, cancelId} = isRecord(metadata) ? metadata : {}
       const deadline = integerIn(timeoutMs, 1, 60_000) ? timeoutMs : 60_000
+      const expires = performance.now() + deadline
       const signals = [signal, this.lifetime.signal, AbortSignal.timeout(deadline)]
       const key = typeof cancelId === 'string' && cancelId.length === 36 ? peerId + ':' + cancelId : undefined
       if (key) {
@@ -183,6 +185,8 @@ class WebRtcRoom implements Room {
         const response = await bounded(Promise.resolve(handler({
           peerId, userId, topic, data: receivedPayload(data), signal: handlerSignal
         })), handlerSignal)
+        assertActive(handlerSignal)
+        if (performance.now() >= expires) throw new NetworkError('timeout', 'Handler deadline elapsed')
         expectSize(response)
         return response
       } catch {
@@ -349,6 +353,7 @@ class WebRtcRoom implements Room {
     assertPeerId(target)
     this.target(target)
     return this.queue(expectSize(data), async () => {
+      const expires = performance.now() + timeoutMs
       const signal = this.signal(options.signal, timeoutMs)
       assertActive(signal)
       const cancelId = options.signal ? crypto.randomUUID() : undefined
@@ -356,12 +361,14 @@ class WebRtcRoom implements Room {
       if (cancelId) metadata.cancelId = cancelId
       try {
         const response = await this.rpc.request(data, {target, signal, timeoutMs, metadata})
+        // A queued reply can run before a delayed timeout task on a busy tab.
+        if (signal.aborted || performance.now() >= expires) throw toRequestError(undefined)
         return receivedPayload(response) as T
       } catch (error) {
         if (cancelId && options.signal?.aborted && !this.lifetime.signal.aborted) {
           void this.cancelRpc.send(cancelId, {target, signal: this.signal(undefined, 2000)}).catch(() => {})
         }
-        throw toRequestError(error)
+        throw toRequestError(signal.aborted || performance.now() >= expires ? undefined : error)
       }
     })
   }

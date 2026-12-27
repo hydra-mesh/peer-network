@@ -43,7 +43,7 @@ Both directions accept a full URL or a fragment. Invitations expire after 90 sec
 
 ### QR and sound
 
-See the [device lifecycle and simulations](docs/media.md).
+See the [typed participant example](examples/participant.ts) and [device lifecycle and simulations](docs/media.md).
 
 Use these optional subpaths in a browser bundler that supports module workers. The same functions apply to an invitation or an answer. Keep the original fragment available for fallback. Request devices only after a user action.
 

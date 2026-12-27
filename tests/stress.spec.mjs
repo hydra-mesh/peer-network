@@ -376,3 +376,33 @@ test('cancelled writes that never settle do not exhaust transport capacity', asy
   expect(await b.page.evaluate(() => window.networkTest.received.map(file => file.size))).toEqual([17]);
   expect(fixture.errors).toEqual([]);
 });
+
+test('a late successful RPC cannot win a delayed deadline timer', async () => {
+  const [a, b] = await Promise.all([open(), open()]);
+  const {ids: [, target]} = await connect([a, b]);
+  // The wall timers keep their real duration. Only the endpoint's monotonic
+  // clock moves forward, reproducing a queued reply running before the timer.
+  const caller = await a.page.evaluate(async target => {
+    const now = performance.now.bind(performance);
+    const request = window.networkTest.room.request('echo', 'late', {target, timeoutMs: 10000});
+    performance.now = () => now() + 20000;
+    try {
+      return await request.then(() => 'accepted', error => error.code);
+    } finally {
+      delete performance.now;
+    }
+  }, target);
+  expect(caller).toBe('indeterminate');
+  await b.page.evaluate(() => {
+    window.networkTest.room.handleRequest('late', () => {
+      const now = performance.now.bind(performance);
+      performance.now = () => now() + 20000;
+      return 'late';
+    });
+  });
+  const receiver = await a.page.evaluate(target => window.networkTest.room
+    .request('late', null, {target, timeoutMs: 10000}).then(() => 'accepted', error => error.code), target);
+  await b.page.evaluate(() => { delete performance.now; });
+  expect(receiver).toBe('rejected');
+  expect(await echo(a, target, 'healthy')).toBe('healthy');
+});

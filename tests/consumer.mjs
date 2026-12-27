@@ -37,9 +37,10 @@ window.consumer = api
 </script>`)
   execFileSync('npm', ['install', '--ignore-scripts', '--no-audit', '--no-fund'], {cwd: directory, stdio: 'inherit'})
   if (extension === 'ts') {
+    await writeFile(join(directory, 'participant.ts'), await readFile(join(repo, 'examples/participant.ts')))
     execFileSync(process.execPath, [
       join(repo, 'node_modules/typescript/bin/tsc'), '--noEmit', '--strict',
-      '--skipLibCheck', '--module', 'NodeNext', '--target', 'ES2022', 'main.ts'
+      '--skipLibCheck', '--module', 'NodeNext', '--target', 'ES2022', 'main.ts', 'participant.ts'
     ], {cwd: directory, stdio: 'inherit'})
   }
   await build({root: directory, configFile: false, logLevel: 'error'})

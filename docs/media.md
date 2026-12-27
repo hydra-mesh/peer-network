@@ -86,3 +86,20 @@ Strong nonlinear distortion remains a limitation. Face the screen directly or co
 The modem sends three start tones followed by 12 simultaneous four-frequency carriers at 20 ms per symbol. Each symbol carries three bytes. Up to 199 payload bytes use 54 Reed–Solomon parity bytes. Payloads of 200–230 bytes use 22 parity bytes. A 102-byte packet lasts 1.54 seconds. Longer descriptions above 230 bytes require another medium.
 
 Seed 321 produces 24 independent 102-byte fragments per condition. Linux, Node 24 and FFmpeg 7.1.5 with two synthetic speech tracks were used for this run. Echo uses six delayed copies with changing attenuation. Clock drift alternates positive and negative resampling offsets. Loss here is a silent section of a PCM recording. The runner reports per-condition decoder p95 times for local comparisons only.
+| Condition | Exact recoveries |
+|---|---:|
+| Clean | 24/24 |
+| Speech 10 dB weaker, same level, 6 dB louder | 24/24, 21/24, 8/24 |
+| Moderate echo, same echo plus speech 6 dB weaker | 22/24, 23/24 |
+| Strong echo and equal-level speech | 0/24 |
+| Clock offsets ±0.5%, ±1%, ±1.5% | 24/24 each |
+| Clock offsets ±1% and speech 6 dB weaker | 24/24 |
+| 1% level, hard clipping after 12× gain, varying gain, white noise | 24/24 each |
+| 70 ms dropout, 200 ms dropout | 24/24, 0/24 |
+| Multiple senders or consecutive packets in one recording | All 168 rejected |
+
+No wrong fragment was returned in 576 cases. This does not guarantee identification when a second source is masked. Speech louder than the signal, strong room reflections and long interruptions are the clearest weaknesses in this corpus. Samples vary across rows, so the single extra success for echo plus speech does not establish a benefit from adding speech. Retain the URL fallback. For physical qualification, repeat with real speakers and microphones in quiet and reverberant rooms and report attempts separately.
+
+### Build footprint
+
+With Vite 8.4.6 the initial ZXing root import produced a 454.55 kB minified decoder worker and a 676.73 kB demo script. Importing only the three required Reed–Solomon modules from the pinned package reduced the worker to 19.80 kB and the demo script to approximately 242 kB. Use `npm run demo:build` and check both output sizes when updating the dependency. The paths are specific to the pinned release.

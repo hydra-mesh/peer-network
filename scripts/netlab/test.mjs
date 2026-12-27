@@ -118,15 +118,19 @@ try {
     await a('finish', await b('answer', await a('offer')))
     await record(label + ' connected', (r) =>
       r.every(
-        (p) => p.links === 1 && p.routes.length === 1 && p.routes[0].address && ['host', 'prflx'].includes(p.routes[0].kind),
+        (p) =>
+          p.links === 1 &&
+          p.routes.length === 1 &&
+          p.routes[0].address &&
+          ['host', 'prflx'].includes(p.routes[0].kind),
       ),
     )
     assert.deepEqual(await both('send', label), [label, label])
     const snapshot = await record(label + ' exchanged', (r) =>
       r.every((p) => p.messages.includes(label) && !p.errors.length),
     )
-    const addresses = snapshot.map(p=>p.routes[0].address)
-    const expected = routes().map(r=>r.match(/\bsrc ([0-9.]+)/)?.[1])
+    const addresses = snapshot.map((p) => p.routes[0].address)
+    const expected = routes().map((r) => r.match(/\bsrc ([0-9.]+)/)?.[1])
     assert.deepEqual(addresses, expected)
     return addresses
   }
