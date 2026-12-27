@@ -1,3 +1,4 @@
+import {NetworkError} from '@hydra-mesh/peer-network';
 export const KIB = 1024;
 export const MIB = 1024 * KIB;
 
@@ -14,32 +15,12 @@ export function status(target: HTMLElement, message: string, error = false) {
   target.dataset.error = String(error);
 }
 
-const errorMessages: Record<string, string> = {
-  ABORTED: 'Cancelled.',
-  BUSY: 'This peer is busy. Try again after the current operation finishes.',
-  CLOSED: 'The room is closed. Join again to continue.',
-  INDETERMINATE: 'The peer disconnected or the request timed out. Its outcome is unknown.',
-  INTEGRITY: 'Received bytes failed verification. Retry after reconnecting.',
-  INVALID_ARGUMENT: 'Check the room credentials and selected options.',
-  NO_PEER: 'This peer is no longer connected.',
-  NOT_CONNECTED: 'This peer is no longer connected.',
-  TIMEOUT: 'The operation timed out. Check that the peer is still connected.',
-  UNSUPPORTED: 'This browser does not support a required feature.',
-};
-
 export function describeError(error: unknown, fallback: string) {
   if (error instanceof Notice) return error.message;
   if (error instanceof Error && error.name === 'AbortError') return 'Cancelled.';
   if (error instanceof Error && error.name === 'NotAllowedError') return 'Permission was denied.';
-  if (typeof error === 'object' && error && 'code' in error && typeof error.code === 'string') {
-    return Object.hasOwn(errorMessages, error.code) ? errorMessages[error.code] : fallback;
-  }
+  if (error instanceof NetworkError) return error.message;
   return fallback;
-}
-
-export function asId(bytes: number) {
-  const random = crypto.getRandomValues(new Uint8Array(bytes));
-  return btoa(String.fromCharCode(...random)).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
 }
 
 export function formatBytes(bytes: number) {

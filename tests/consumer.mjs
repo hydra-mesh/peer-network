@@ -13,7 +13,7 @@ const dependency = process.env.PEER_NETWORK_GIT_SPEC ?? `git+${pathToFileURL(rep
 const archive = process.env.PEER_NETWORK_ARCHIVE ?? join(scratch, JSON.parse(execFileSync('npm', [
   'pack', '--json', '--ignore-scripts', '--pack-destination', scratch
 ], {cwd: repo}))[0].filename)
-const browser = await chromium.launch({args: ['--disable-features=WebRtcHideLocalIpsWithMdns']})
+const browsers = [], unexpected = []
 const servers = []
 
 async function consumer(extension) {
@@ -49,7 +49,16 @@ window.consumer = api
   })
   servers.push(site)
   const {port} = site.httpServer.address()
+  const browser = await chromium.launch({args: ['--disable-features=WebRtcHideLocalIpsWithMdns']})
+  browsers.push(browser)
   const page = await browser.newPage()
+  page.on('websocket', () => unexpected.push('WebSocket'))
+  page.on('pageerror', e => unexpected.push(e.message))
+  await page.route('**/*', route => {
+    if (new URL(route.request().url()).origin === 'http://127.0.0.1:' + port) return route.continue()
+    unexpected.push('external request')
+    return route.abort()
+  })
   await page.goto(`http://127.0.0.1:${port}/`)
   await page.waitForFunction(() => window.consumer && window.isSecureContext)
   return page
@@ -60,6 +69,8 @@ try {
   for (const mode of ['url', 'qr', 'audio']) {
     await Promise.all(pages.map(page => page.evaluate(() => {
       window.room = window.consumer.start()
+      window.received = []
+      window.room.onMessage(({data}) => window.received.push(data))
       window.roundtrip = async (value, mode) => {
         const {encodeQR, decodeQR, encodeAudio, decodeAudio} = window.consumer
         if (mode === 'url') return location.origin + '/' + value
@@ -79,14 +90,18 @@ try {
     const answer = await pages[1].evaluate(async ([value, mode]) => roundtrip(await room.acceptInvitation(value), mode), [invite, mode])
     await pages[0].evaluate(answer => room.acceptAnswer(answer), answer)
     for (const page of pages) await page.waitForFunction(() => window.room.peers.length === 1)
+    await Promise.all(pages.map((page, i) => page.evaluate(i => room.send('chat', i), i)))
+    for (const [i,page] of pages.entries()) await page.waitForFunction(i =>
+      window.received.length === 1 && window.received[0] === 1 - i, i)
     for (const page of pages) equal(await page.evaluate(() =>
       room.request('echo', 'hello', {target: room.peers[0].peerId, timeoutMs: 2000})), 'hello')
     await Promise.all(pages.map(page => page.evaluate(() => window.room.leave())))
     console.log(mode, 'paired and exchanged RPC')
   }
-  console.log(`Fresh JS Git and TS tarball consumers built and exchanged WebRTC RPC (Chromium ${browser.version()}).`)
+  equal(unexpected.length, 0, unexpected.join(", "))
+  console.log(`Fresh JS Git and TS tarball consumers built and exchanged WebRTC RPC (Chromium ${browsers[0].version()}).`)
 } finally {
-  await browser.close()
+  await Promise.all(browsers.map(browser => browser.close()))
   await Promise.all(servers.map(server => server.close()))
   await rm(scratch, {recursive: true, force: true})
 }

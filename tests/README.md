@@ -16,6 +16,10 @@ A transient `reconnecting` can clear on the same connection. Presence can lag a 
 | Simulate a paused tab | CDP halts JavaScript for 9.4 s. A synthetic freeze/resume notification preserves the link. A silent pause requires re-pairing. This is a controlled suspension, not a physical sleep test. |
 | Kill a CLI process during an accepted RPC | The browser request settles within the 2 s deadline plus 3 s scheduling tolerance. Wait for removal, start a new process and check fresh delivery under its new ID. |
 
+### Uncertain RPC execution
+
+A call can return `indeterminate` after the handler has already applied a side effect. Deadlines, cancellation and reconnection cannot undo that action. The library does not automatically retry. Query the resulting state or use an application operation ID with deduplication before retrying a non-idempotent request. The [RPC tests](rpc.spec.mjs) deliberately cut the connection between execution and response, reconnect the same rooms, then query the execution count. They also check nested requests, replay a complete successful reply and delay a rejection until another request is in flight.
+
 ## Run locally
 
 Use Node 22+ and Git. From the repository root run the following in a POSIX shell.
@@ -47,6 +51,26 @@ Linux x64, Node 24.22.3, Playwright 1.66.1, Chromium 161.0.8219.4, Firefox 162.0
 - Chromium groups of 2, 4, 6, 8, 12 and 16 participants exchanged all-to-all broadcasts and RPCs. The 8, 12 and 16 runs built 28, 66 and 120 links respectively and completed 56, 132 and 240 directed RPCs. They also checked shutdown. The elapsed time for complete mesh formation was approximately 2.94, 4.96 and 5.49 s in those three runs. These are single-host observations under concurrent load. RPC timings in this test include Playwright control overhead.
 
 The topology suite also includes a seeded state machine that checks membership, stale answers, cancellation and closed resources after each transition. Use `PEER_NETWORK_STRESS=1 PEER_NETWORK_SEED=12648430 npm run test:browser -- -g 'seeded pairing'` to reproduce the 32-step sequence. The Playwright step identifies the failing prefix and endpoint. The suspension test separately used the loopback override.
+
+### Optional browser privacy comparison
+
+```sh
+node tests/compatibility.mjs
+PEER_NETWORK_VIRTUAL_MIC=1 node tests/compatibility.mjs
+```
+
+The optional probe runs two headless processes at a time. Playwright Chromium 161 sends the invitation. There are no test ICE flags or address substitutions. The first run uses the automation profiles' defaults. The second explicitly opens and stops a virtual microphone on each side before pairing. Browser settings and simulated devices can affect candidate availability. Each success requires mutual presence and an RPC in both directions.
+
+| Receiver | Default | With virtual microphone |
+| --- | --- | --- |
+| Playwright Chromium 161.0.8219.4 | Connected | Connected |
+| Playwright Firefox 162.0.1 | Connected | Connected |
+| Playwright WebKit 27.2 | No mutual presence within 10 s after answer | Connected |
+| System Chromium 156.0.8078.79 | `unsupported` on accept | `unsupported` on accept |
+
+These are single observations on one Linux host. The 10 s observation window is shorter than the package pairing expiry. A timeout does not establish a permanent failure. The system browser returned an error during invitation acceptance in both runs. Do not automatically request microphone access to work around connectivity problems.
+
+The script reports missing system Chromium as `not-installed` and honours `PEER_NETWORK_CHROMIUM` for alternative executable paths. Inspect the JSON outcomes. Expected unsupported or incomplete pairings are reported separately from unexpected exceptions, which fail the process.
 
 ### Impairment experiments
 

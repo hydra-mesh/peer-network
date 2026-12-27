@@ -186,3 +186,70 @@ test('construction failures and stalled ICE gathering settle with typed errors',
   assert.equal(peers[0].onicegatheringstatechange, null)
   assert.ok(peers[0].closed)
 })
+
+test('failed ICE before hello reports a failed manual attempt only once', async t => {
+  const {mesh, peers, errors} = fixture(t)
+  await mesh.createInvitation()
+  const pc = peers[0]
+  pc.connectionState = 'failed'
+  const notify = pc.onconnectionstatechange
+  notify()
+  notify()
+  assert.ok(pc.closed)
+  assert.deepEqual(errors,['disconnected'])
+  await mesh.createInvitation()
+  mesh.cancelPairing()
+  assert.deepEqual(errors,['disconnected'])
+})
+
+test('clock skew, stale answers and replayed URLs never allocate an extra connection', async (t) => {
+  const epoch = 1_800_000_000_000
+  let now = epoch
+  t.mock.method(Date, 'now', () => now)
+  const {mesh: sender, peers: outgoing} = fixture(t)
+  const {mesh: receiver, peers: incoming} = fixture(t)
+  const invite = await sender.createInvitation()
+  const url = 'https://example.test/lan/' + invite
+
+  now = epoch - 30001
+  await assert.rejects(receiver.acceptInvitation(url), {code: 'timeout'})
+  assert.equal(incoming.length, 0)
+  now = epoch - 30000
+  const attempts = await Promise.allSettled([receiver.acceptInvitation(url), receiver.acceptInvitation(invite)])
+  assert.equal(attempts.filter((a) => a.status === 'fulfilled').length, 1)
+  assert.equal(attempts.find((a) => a.status === 'rejected').reason.code, 'invalid')
+  const answer = attempts.find((a) => a.status === 'fulfilled').value
+  receiver.cancelPairing()
+  await assert.rejects(receiver.acceptInvitation(url), {code: 'invalid'})
+  assert.equal(incoming.length, 1)
+  assert.ok(incoming[0].closed)
+
+  now = epoch + 90000
+  await assert.rejects(sender.acceptAnswer('https://example.test/lan/' + answer), {code: 'timeout'})
+  assert.ok(outgoing[0].closed)
+  await assert.rejects(sender.acceptAnswer(answer), {code: 'invalid'})
+  const fresh = fixture(t)
+  await assert.rejects(fresh.mesh.acceptInvitation(invite), {code: 'timeout'})
+  assert.equal(fresh.peers.length, 0)
+})
+
+test('invalid manual descriptions fail before WebRTC setup and leave valid invitations usable', async (t) => {
+  const {mesh, peers} = fixture(t)
+  const {mesh: sender} = fixture(t)
+  const invitation = await sender.createInvitation()
+  const [id] = await readFragment(invitation)
+  for (const [description, code] of [
+    [sdp.split('a=candidate:')[0], 'unsupported'],
+    [sdp.replace('typ host', 'typ srflx'), 'invalid'],
+    [sdp.replace('udp', 'sctp'), 'invalid'],
+    [sdp.replace('5555', 'port'), 'invalid'],
+    [sdp + 'a=candidate:broken\r\n', 'invalid'],
+    [sdp + 'm=video 9 RTP/AVP 96\r\n', 'invalid'],
+  ]) {
+    await assert.rejects(mesh.acceptInvitation(fragment(await pack(id, 'offer', description))), {code})
+  }
+  assert.equal(peers.length, 0)
+  const answer = await mesh.acceptInvitation(invitation)
+  assert.equal(peers.length, 1)
+  await sender.acceptAnswer(answer)
+})

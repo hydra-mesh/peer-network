@@ -271,8 +271,12 @@ export class Mesh {
                 this.options.onError(new NetworkError('timeout', 'Pairing expired'));
         }, id ? 25000 : lifetime);
         e.pc.onconnectionstatechange = () => {
-            if (['closed', 'failed'].includes(e.pc.connectionState))
-                this.drop(e);
+            if (!['closed', 'failed'].includes(e.pc.connectionState))
+                return;
+            const failed = !e.id && e.pc.connectionState === 'failed' && this.all.has(e);
+            this.drop(e);
+            if (failed)
+                this.options.onError(new NetworkError('disconnected', 'Pairing failed. Check the local network and create a fresh invitation.'));
         };
         e.pc.ondatachannel = (event) => this.attach(e, event.channel);
         return e;

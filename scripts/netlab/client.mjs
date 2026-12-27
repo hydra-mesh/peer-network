@@ -88,6 +88,14 @@ try {
             messages,
             errors,
             timeline,
+            advertised: conns
+              .filter((p) => p.signalingState !== 'closed')
+              .map((p) =>
+                Array.from(
+                  (p.localDescription?.sdp ?? '').matchAll(/^a=candidate:\S+ 1 udp \d+ (\S+)/gim),
+                  (m) => m[1],
+                ),
+              ),
             open: conns.filter((p) => p.signalingState !== 'closed').length,
           }
         }

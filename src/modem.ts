@@ -51,15 +51,18 @@ export function encode(bytes: Uint8Array): Float32Array {
   return audio
 }
 
-// Goertzel power estimate in the central 10 ms, an integral number of cycles per carrier.
-function symbol(a: Float32Array, p: number, header = false): number[] {
+// Both the central 10 ms and full 20 ms span integral cycles of every carrier.
+function symbol(a: Float32Array, p: number, header = false, wide = false): number[] {
   const bytes = [0, 0, 0]
-  for (let b = 0; b < 12; b++) {
+  const margin = wide ? 0 : 240
+  // Speech masks the low four bands first. On a wide retry use the second
+  // magic byte and the reserved upper byte of the length symbol instead.
+  for (let b = wide && header ? 4 : 0; b < 12; b++) {
     let max = -1, winner = 0
     for (let v = 0; v < 4; v++) {
       const f = coefficients[4 * b + v]
       let x = 0, y = 0
-      for (let i = p + 240; i < p + symbolLength - 240; i++) {
+      for (let i = p + margin; i < p + symbolLength - margin; i++) {
         const z = a[i] + x * f - y
         y = x
         x = z
@@ -73,21 +76,21 @@ function symbol(a: Float32Array, p: number, header = false): number[] {
   return bytes
 }
 
-function scan(a: Float32Array): Uint8Array | undefined {
-  for (let p = 0; p + 3 * symbolLength < a.length; p += 120) {
-    const header = symbol(a, p, true)
+function scan(a: Float32Array, wide = false): Uint8Array | undefined {
+  for (let p = 0; p + 3 * symbolLength < a.length && (!wide || p <= 7200); p += 120) {
+    const header = symbol(a, p, true, wide)
     if (!header.length) continue
     const skip = header[2] >= 32 ? 2 : 0
     const version = header[2] - skip * 16
     if (version !== 10 && version !== 12) continue
     const parity = version === 10 ? 54 : 22
-    const [high, len] = symbol(a, p + symbolLength)
-    if (high || len < 20 || len > Math.min(230, 253 - parity)) continue
+    const [high, len, reserved] = symbol(a, p + symbolLength, false, wide)
+    if ((wide ? reserved : high) || len < 20 || len > Math.min(230, 253 - parity)) continue
     if (p + (skip + Math.ceil((len + 8 + parity) / 3)) * symbolLength > a.length) continue
     // Reed–Solomon strips leading zero coefficients using typed-array subarray().
     const data = new Int32Array(len + 2 + parity)
     for (let i = 0; i < data.length; i += 3) {
-      const trio = symbol(a, p + (2 + skip + i / 3) * symbolLength)
+      const trio = symbol(a, p + (2 + skip + i / 3) * symbolLength, false, wide)
       data.set(trio.slice(0, data.length - i), i)
     }
     try { decoder.decode(data, parity) } catch { continue }
@@ -127,6 +130,13 @@ export function decode(a: Float32Array): Uint8Array {
   }
   const quick = scan(a)
   if (quick) return quick
+  // Retry only near a detected preamble. The full window averages more speech
+  // interference, but loses timing tolerance. Keep the original decoder first.
+  if (best > .85) {
+    const start = Math.max(0, pos + 9600)
+    const recovered = scan(a.subarray(start, start + 3 * sampleRate), true)
+    if (recovered) return recovered
+  }
   if (best <= 1.15) throw invalid()
   let score = 0, scale = 1
   for (let i = -32; i <= 32; i++) {

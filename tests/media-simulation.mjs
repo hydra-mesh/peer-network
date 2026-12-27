@@ -12,7 +12,9 @@ const voices = [
   voice('Can you open the window while I go and bring another chair to the table'),
   voice('Would anyone like some more water before we start the next round')
 ]
-let seed = 321
+const holdout = process.argv.includes('--holdout')
+const holdoutScenarios = ['speech0', 'speech-6', 'echo', 'echoSpeech', 'hardRoom', 'sync', 'late350']
+let seed = holdout ? 912 : 321
 const rnd = () => (seed = Math.imul(seed, 1664525) + 1013904223 >>> 0) / 4294967296
 const rms = a => Math.sqrt(a.reduce((s, v) => s + v * v, 0) / a.length)
 const results = []
@@ -68,6 +70,14 @@ for (const [name, {delay = 0, gain, db, echo, drift, level}] of Object.entries(s
       const start = 19500 + Math.floor(rnd() * 24000)
       buf.fill(0, start, start + 48 * (name === 'shortLoss' ? 70 : 200))
     }
+    if (holdout) {
+      // Generate all preceding inputs to retain the same seeded sequence.
+      if (!holdoutScenarios.includes(name) || i >= 12) continue
+      const offset = 900 + (i * 1801) % 18500
+      const shifted = new Float32Array(buf.length)
+      shifted.set(buf.subarray(0, buf.length - offset), offset)
+      buf = shifted
+    }
     const start = performance.now()
     let decoded
     try { decoded = decodeAudio(buf) }
@@ -78,10 +88,12 @@ for (const [name, {delay = 0, gain, db, echo, drift, level}] of Object.entries(s
     }
     times.push(performance.now() - start)
   }
-  row.p95Ms = Math.round(times.sort((a, b) => a - b)[22])
+  if (!times.length) continue
+  row.p95Ms = Math.round(times.sort((a, b) => a - b)[Math.ceil(.95 * times.length) - 1])
   results.push(row)
+  if (holdout && name === holdoutScenarios.at(-1)) break
 }
 console.table(results)
 assert.ok(results.every(r => !r.wrong && !r.other))
-assert.equal(results[0].first, 24)
-assert.ok(results.filter(r => scenarios[r.name].gain).every(r => r.rejected === 24))
+if (!holdout) assert.equal(results[0].first, 24)
+assert.ok(results.filter(r => scenarios[r.name].gain).every(r => r.rejected === (holdout ? 12 : 24)))

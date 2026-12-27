@@ -1,6 +1,6 @@
 # Verification before field testing
 
-Use Node 22 or 24, npm and Git. Run `npm ci`, `npm run build` and `npx playwright install --with-deps chromium firefox webkit`. Use synthetic data. See the [complete browser and recovery instructions](../tests/README.md).
+Use Node 22 or 24, npm and Git. Run `npm ci`, `npm run build` and `npx playwright install --with-deps chromium firefox webkit`. Use synthetic data. See the [concurrent group workload](group-load.md) and [complete browser and recovery instructions](../tests/README.md).
 
 ## Short checks
 

@@ -65,7 +65,9 @@ jobs:
       - run: npm run demo:build
       - run: npx tsc -p demo/tsconfig.json
       - run: npx playwright install --with-deps chromium firefox webkit
+      - run: node --test tests/media-timing.mjs
       - run: node tests/media-browser.mjs
+      - run: node tests/media-faults.mjs
       - run: npm run test:browser
         env:
           PEER_NETWORK_LOOPBACK_ICE: '1'

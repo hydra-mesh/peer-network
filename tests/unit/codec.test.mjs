@@ -94,3 +94,67 @@ test('only data-only SDP with host candidates may bootstrap a connection', () =>
     assert.throws(() => validate(sdp), {code: 'invalid'})
   }
 })
+
+test('multi-interface SDP and unknown attributes survive a complete URL exchange', async () => {
+  const layouts = [
+    ['192.168.10.24', '10.77.0.4', '172.20.1.9'],
+    ['2001:db8:23::cc', 'fd12:3456:789a::22', 'fe80::a'],
+    ['10.0.0.4', 'fd12:3456:789a::5', '100.64.0.42', '172.16.0.3'],
+    ['11111111-2222-4333-8444-555555555555.local', 'laptop-eth0.local', '192.168.0.32'],
+  ]
+  for (const flags of [208, 209, 214, 215]) {
+    const core = new Uint8Array(flags & 4 ? 105 : 88).fill(17)
+    core[0] = flags
+    const [id, type, original] = await unpack(wrap(core))
+    for (const [first, ...others] of layouts) {
+      const current = original.match(/^a=candidate:\S+ 1 udp \d+ (\S+) /im)[1]
+      const extra = others.map((ip, i) =>
+        'a=candidate:' + (i + 2) + ' 1 UDP ' + (2122252542 - i) + ' ' + ip + ' ' +
+        (43680 + i) + ' typ host generation 0 network-id ' + (i + 2) + '\r\n',
+      ).join('')
+      const description = original.replaceAll(current, first)
+        .replace('c=IN IP4 ' + first, 'c=IN ' + (first.includes(':') ? 'IP6 ' : 'IP4 ') + first)
+        .replace('a=candidate:', extra + 'a=candidate:')
+        .replace('a=sctp-port:', 'a=future-option:one two three\r\na=sctp-port:')
+      validate(description)
+      const encoded = await pack(id, type, description)
+      const url = new URL('https://example.test/lan?locale=en')
+      url.hash = fragment(encoded)
+      assert.deepEqual(await readFragment('  ' + url.href + '\n'), [id, type, description])
+      assert.deepEqual(payload(url.hash), encoded)
+    }
+  }
+})
+
+test('all strict prefixes and transport encoding changes of a valid URL fail explicitly', async () => {
+  const core = new Uint8Array(88).fill(255)
+  core[0] = 208
+  const hash = fragment(wrap(core))
+  const url = 'https://example.test/lan/' + hash
+  assert.ok(hash.includes('_'))
+  await readFragment(url)
+  for (let i = 0; i < hash.length; i++) {
+    await assert.rejects(readFragment(url.slice(0, url.length - hash.length + i)), {code: 'invalid'})
+  }
+  for (const altered of [
+    url.replace('_', '/'), url.replace('_', '%5F'), url.replace('_', '%255F'),
+    url.replace('hm3=', 'hm2='), url.replace('#', '%23'), url.replace('#', '%2523'),
+    url + '#other', url + '?copied', url + '=', url.replace('_', ' '), 'x'.repeat(16384) + hash,
+  ]) {
+    await assert.rejects(readFragment(altered), {code: 'invalid'})
+  }
+})
+
+test('envelope validation rejects malformed compressed tuples even with a valid checksum', async () => {
+  const id = '12345678-1111-2222-3333-444444444444'
+  const value = 'v=0\r\n'
+  for (const tuple of [
+    {}, [], [id, 'offer'], [id, 'answer', value, 'extra'], [id.slice(1), 'offer', value],
+    [id, 'rollback', value], [id, 'offer', {}], [id, 'answer', 'v=9\r\n'],
+    [id, 'offer', value + '\0'], [id, 'offer', value + 'x'.repeat(14000)],
+  ]) {
+    const bytes = wrap(deflateSync(JSON.stringify(tuple)))
+    await assert.rejects(unpack(bytes), {code: 'invalid'})
+  }
+  await assert.rejects(unpack(wrap(deflateSync(Uint8Array.of(0xff, 0x80)))), {code: 'invalid'})
+})

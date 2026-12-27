@@ -82,16 +82,34 @@ export async function listenAudio(options = {}) {
         const audio = await bounded(offline.decodeAudioData(bytes), signal);
         assertActive(signal);
         const samples = audio.getChannelData(0).slice();
-        const decoder = worker = new Worker(new URL('./modem-worker.js', import.meta.url), { type: 'module' });
+        const unavailable = (cause) => new NetworkError('unsupported', 'Audio worker unavailable. Use the pairing URL.', { cause });
+        try {
+            worker = new Worker(new URL('./modem-worker.js', import.meta.url), { type: 'module' });
+        }
+        catch (cause) {
+            throw unavailable(cause);
+        }
+        const decoder = worker;
         return await bounded(new Promise((resolve, reject) => {
             decoder.onmessage = ({ data }) => {
-                if (data.error)
+                if (typeof data?.error === 'string')
                     reject(new NetworkError('invalid', data.error));
-                else
+                else if (typeof data?.invitation === 'string')
                     resolve(data.invitation);
+                else
+                    reject(unavailable());
             };
-            decoder.onerror = () => reject(new NetworkError('unsupported', 'Audio worker unavailable. Use the URL.'));
-            decoder.postMessage(samples, [samples.buffer]);
+            decoder.onerror = event => {
+                event.preventDefault();
+                reject(unavailable());
+            };
+            decoder.addEventListener('messageerror', () => reject(unavailable()), { once: true });
+            try {
+                decoder.postMessage(samples, [samples.buffer]);
+            }
+            catch (cause) {
+                reject(unavailable(cause));
+            }
         }), signal);
     }
     catch (cause) {

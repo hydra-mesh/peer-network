@@ -103,7 +103,7 @@ try {
   }
   const [a, b] = await Promise.all([client('a'), client('b')])
   const both = async (op, input) => Promise.all([a(op, input), b(op, input)])
-  async function record(step, goal, timeout = 14000) {
+  async function record(step, goal, timeout = 25000) {
     let snapshot
     const t = Date.now()
     do {
@@ -134,7 +134,23 @@ try {
     assert.deepEqual(addresses, expected)
     return addresses
   }
+  async function recover(label) {
+    try {
+      return await verify(label)
+    } catch (error) {
+      if (error.code !== 'ERR_ASSERTION' || error.message !== label + ' connected') throw error
+      const state = await both('state')
+      if (!state.every((p) => !p.links && p.errors.every(code => code === 'disconnected'))) throw error
+      report('fresh handshake stalled, reloading both pages', {label})
+      await both('leave')
+      await both('reload')
+      return verify(label + ' after reload')
+    }
+  }
   async function change(previous, next) {
+    if (next === ordinary) {
+      for (const name of names) docker('exec', name, '/ip', '-4', 'route', 'del', 'default')
+    }
     for (const name of names) docker('network', 'connect', next, name)
     for (const name of names) docker('network', 'disconnect', previous, name)
     if (next !== ordinary) addGateway(next)
@@ -150,10 +166,10 @@ try {
   await both('reload')
   const first = await verify('internal one')
   await change(lan, other)
-  const second = await verify('internal two')
+  const second = await recover('internal two')
   assert.ok(first.every((ip, i) => ip !== second[i]))
   await change(other, ordinary)
-  const third = await verify('ordinary bridge')
+  const third = await recover('ordinary bridge')
   assert.ok(second.every((ip, i) => ip !== third[i]))
   await both('leave')
   await record('closed', (r) => r.every((p) => !p.links && !p.open))

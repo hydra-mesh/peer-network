@@ -117,7 +117,8 @@ function updateControls() {
   const canJoin = rtcAvailable && !joining;
   buttons.join.disabled = !canJoin;
   buttons.create.disabled = !canJoin;
-  buttons.invite.disabled = !room;
+  buttons.invite.disabled = !room || joining;
+  for (const id of ['scan', 'play', 'listen']) element<HTMLButtonElement>(id).disabled = joining;
   buttons.leave.disabled = !room;
   buttons.refresh.disabled = !hasPeers;
   buttons.send.disabled = !hasPeers;
@@ -292,7 +293,10 @@ function subscribe(current: Room) {
         remoteAudio.get(peer.peerId)?.remove();
         remoteAudio.delete(peer.peerId);
       }
-      if (type === 'joined' || type === 'reconnected') void refreshStats(peer.peerId);
+      if (type === 'joined' || type === 'reconnected') {
+        void refreshStats(peer.peerId);
+        if (answerVisible) clearOutgoing();
+      }
       const eventLabel = { joined: 'connected', left: 'left', reconnecting: 'reconnecting', reconnected: 'reconnected' }[type];
       status(roomStatus, `${peerLabel(peer.peerId)} ${eventLabel}.`);
       renderPeers();
@@ -312,9 +316,21 @@ function subscribe(current: Room) {
   );
 }
 
+let answerVisible = false;
+function clearOutgoing() {
+  answerVisible = false;
+  inviteFallback.hidden = true;
+  inviteLink.value = '';
+  qr.removeAttribute('src');
+}
+
 async function pair(action: 'create' | 'join' | 'finish') {
   if (joining || !rtcAvailable) return;
   joining = true;
+  devices.abort();
+  devices = new AbortController();
+  const attempt = devices.signal;
+  camera.hidden = true;
   updateControls();
   status(roomStatus, 'Preparing a local connection…');
   try {
@@ -328,26 +344,32 @@ async function pair(action: 'create' | 'join' | 'finish') {
       localPeer.hidden = false;
     }
     const current = room;
-    if (action !== 'finish') current.cancelPairing();
+    if (action !== 'finish') {
+      current.cancelPairing();
+      clearOutgoing();
+    }
     const fragment = action === 'create' ? await current.createInvitation() :
       action === 'join' ? await current.acceptInvitation(incoming.value.trim()) :
       await current.acceptAnswer(incoming.value.trim());
-    if (room !== current) return;
+    if (room !== current || attempt.aborted) return;
     incoming.value = '';
     if (fragment) {
+      answerVisible = action === 'join';
       inviteLink.value = location.href.split('#')[0] + fragment;
       element('out-label').textContent = action === 'create' ? 'Share this invitation' : 'Return this answer to the first tab';
       inviteFallback.hidden = false;
       status(roomStatus, action === 'create' ? 'Waiting for an answer.' : 'Apply this answer on the original device.');
       qr.hidden = true;
-      qr.src = await encodeQR(fragment);
+      const image = await encodeQR(fragment);
+      if (attempt.aborted || !inviteLink.value) return;
+      qr.src = image;
       qr.hidden = false;
     } else {
-      inviteFallback.hidden = true;
+      clearOutgoing();
       status(roomStatus, 'Answer applied. Waiting for the peer.');
     }
   } catch (e) {
-    status(roomStatus, describeError(e, 'Could not pair. Try a new invitation.'), true);
+    if (!attempt.aborted) status(roomStatus, describeError(e, 'Could not pair. Try a new invitation.'), true);
   } finally {
     joining = false;
     updateControls();
@@ -358,9 +380,9 @@ function cancelPairing() {
   devices.abort();
   devices = new AbortController();
   room?.cancelPairing();
-  camera.hidden = inviteFallback.hidden = true;
-  inviteLink.value = incoming.value = '';
-  qr.removeAttribute('src');
+  camera.hidden = true;
+  clearOutgoing();
+  incoming.value = '';
   status(roomStatus, 'Pairing stopped.');
 }
 

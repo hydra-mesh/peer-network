@@ -28,7 +28,18 @@ try {
     await cdp.send('Performance.enable')
   }
   const startupMs = Math.round(performance.now()-start)
-  for (const profile of ['warmup','idle','bulk','contention','bulk','idle']) {
+  const loss = Number(process.env.LOSS ?? 0)
+  const latency = Number(process.env.LATENCY ?? 0)
+  const mib = Number(process.env.MIB ?? 4)
+  assert.ok(Number.isInteger(mib) && mib >= 1 && mib <= 16)
+  assert.ok(loss >= 0 && loss <= 10 && latency >= 0 && latency <= 300)
+  if (loss || latency) {
+    await sessions[0].send('Network.enable')
+    await sessions[0].send('Network.emulateNetworkConditionsByRule', {
+      matchedNetworkConditions: [{urlPattern:'', packetLoss:loss, latency, downloadThroughput:-1, uploadThroughput:-1}]
+    })
+  }
+  for (const profile of process.env.SHORT ? ['idle','bulk'] : ['warmup','idle','bulk','contention','bulk','idle']) {
     const ids = await Promise.all(pages.map(p => p.evaluate(() => networkTest.join())))
     const invitation = await pages[0].evaluate(() => networkTest.room.createInvitation())
     const answer = await pages[1].evaluate(v => networkTest.room.acceptInvitation(v), invitation)
@@ -38,7 +49,7 @@ try {
     // Simultaneous media negotiation in both directions.
     await Promise.all(pages.map((p,i) => p.evaluate(id => networkTest.sendTrack(id), ids[1-i])))
     await Promise.all(pages.map(p => p.waitForFunction(async () => (await networkTest.inboundAudio()).received > 2)))
-    const duration = await Promise.all(pages.map((p,i) => p.evaluate(async ({target,profile}) => {
+    const duration = await Promise.all(pages.map((p,i) => p.evaluate(async ({target,profile,mib}) => {
       const t = networkTest, times = [], tasks = []
       const observer = new PerformanceObserver(list => tasks.push(...list.getEntries().map(e => e.duration)))
       observer.observe({entryTypes:['longtask']})
@@ -59,7 +70,7 @@ try {
       try {
         const start = performance.now()
         const bulk = profile === 'bulk' || profile === 'contention'
-        const transfer = bulk ? t.sendFile(target, 4*1024**2).then(() => performance.now()-start) : null
+        const transfer = bulk ? t.sendFile(target, mib*1024**2).then(() => performance.now()-start) : null
         const echo = async () => {
           for (let i=0;i<36;i++) {
             const sent = performance.now()
@@ -76,7 +87,7 @@ try {
         if (url) URL.revokeObjectURL(url)
         observer.disconnect()
       }
-    },{target:ids[1-i],profile})))
+    },{target:ids[1-i],profile,mib})))
     for (const [i,page] of pages.entries()) {
       await page.waitForFunction(() => [...networkTest.audio.values()][0]?.length >= 48)
       const received = await page.evaluate(async () => {
@@ -101,7 +112,7 @@ try {
     }
   }
   assert.deepEqual(errors,[])
-  console.log(JSON.stringify({version:browsers[0].version(),startupMs,result}, null, 2))
+  console.log(JSON.stringify({version:browsers[0].version(),startupMs,loss,latency,mib,result}, null, 2))
 } finally {
   await Promise.all(browsers.map(b=>b.close()))
   lab.site.close()
