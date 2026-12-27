@@ -222,3 +222,71 @@ for (const seed of [413, 717, 1447])
       throw error
     }
   })
+
+test('stale unsubscribe cannot remove a new registration of the same function', async t => {
+  const {RTC} = wire()
+  const a = connect({rtc:RTC}), b = connect({rtc:RTC})
+  t.after(() => Promise.all([a.leave(), b.leave()]))
+  const events = []
+  const listener = ({type}) => events.push(type)
+  const old = a.onPeer(listener)
+  old()
+  a.onPeer(listener)
+  old()
+  await a.acceptAnswer(await b.acceptInvitation(await a.createInvitation()))
+  await flush()
+  assert.deepEqual(events,['joined'])
+})
+
+test('unsubscribe and re-add during delivery defers the replacement listener', async t => {
+  const {RTC} = wire()
+  const a = connect({rtc:RTC}), b = connect({rtc:RTC})
+  t.after(() => Promise.all([a.leave(), b.leave()]))
+  const seen = []
+  const listener = ({type}) => seen.push(type)
+  a.onPeer(({type}) => {
+    if (type !== 'joined') return
+    remove()
+    a.onPeer(listener)
+  })
+  const remove = a.onPeer(listener)
+  await a.acceptAnswer(await b.acceptInvitation(await a.createInvitation()))
+  await flush()
+  await b.leave()
+  await flush()
+  assert.deepEqual(seen,['left'])
+})
+
+for (const kind of ['request','transfer']) {
+  test('stale unsubscribe leaves replacement ' + kind + ' handler active', async t => {
+    const {RTC} = wire()
+    const room = connect({rtc:RTC})
+    t.after(() => room.leave())
+    const handler = () => null
+    const register = () => kind === 'request' ? room.handleRequest('test',handler) : room.onTransfer(handler)
+    const old = register()
+    old()
+    const current = register()
+    old()
+    assert.throws(register,{code:'busy'})
+    current()
+    register()()
+  })
+}
+
+test('RPC refused by a full data channel was never submitted and can be retried', async t => {
+  const {RTC,edges} = wire()
+  const a = connect({rtc:RTC}), b = connect({rtc:RTC})
+  t.after(() => Promise.all([a.leave(), b.leave()]))
+  let executions = 0
+  b.handleRequest('count', () => ++executions)
+  await a.acceptAnswer(await b.acceptInvitation(await a.createInvitation()))
+  await flush()
+  const target = b.peerId
+  edges[0].data.bufferedAmount = 4 * 1024 ** 2
+  await assert.rejects(a.request('count', null, {target}), {code:'busy'})
+  assert.equal(executions,0)
+  assert.equal((await a.stats(target)).queuedBytes,0)
+  edges[0].data.bufferedAmount = 0
+  assert.equal(await a.request('count', null, {target}),1)
+})

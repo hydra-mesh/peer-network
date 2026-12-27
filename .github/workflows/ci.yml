@@ -68,6 +68,11 @@ jobs:
       - run: node --test tests/media-timing.mjs
       - run: node tests/media-browser.mjs
       - run: node tests/media-faults.mjs
+      - run: node tests/access.mjs
+      - if: inputs.stress
+        run: |
+          node --test tests/impairment.mjs
+          node tests/mutations.mjs
       - run: npm run test:browser
         env:
           PEER_NETWORK_LOOPBACK_ICE: '1'

@@ -70,7 +70,7 @@
           <label>Message<input id="message" maxlength="512" required placeholder="Type a message"></label>
           <button type="submit" class="primary" id="send" disabled>Send message</button>
         </form>
-        <ol class="messages" id="messages" aria-live="polite" aria-label="Recent messages"></ol>
+        <ol class="messages" id="messages" tabindex="0" aria-live="polite" aria-label="Recent messages"></ol>
       </section>
 
       <section class="panel" aria-labelledby="file-heading">
@@ -132,10 +132,10 @@
         <summary>Multi-device test checklist</summary>
         <ol>
           <li>Open this HTTPS page on Windows, Linux, macOS and a phone. Keep at least three devices on the same Wi-Fi for the first test.</li>
-          <li>Create an invitation and open it on the other device. Choose <strong>Answer invitation</strong> and return the answer to the original page. Check the peer list and refresh connection stats.</li>
+          <li>Create an invitation and open it on the other device. Choose <strong>Answer invitation</strong> and return the answer to the original page. Choose <strong>Apply answer</strong> there. Check the peer list and refresh connection stats.</li>
           <li>Send a broadcast, then target one peer. Send a test file in each direction and save it after verification.</li>
           <li>Share a test tone, then run a mixed traffic test. Use the receiver’s audio controls if its browser requires a tap to start playback.</li>
-          <li>Close the original device’s tab and verify that the other devices can still exchange messages. Briefly disconnect a remaining device from Wi-Fi while its page stays open. Reconnect Wi-Fi, watch peer status and send another message.</li>
+          <li>Close the original device’s tab and verify that the other devices can still exchange messages. Briefly disconnect a remaining device from Wi-Fi while its page stays open. Reconnect Wi-Fi. If the device has left the peer list, exchange a fresh invitation and answer. Send another message.</li>
           <li>Interrupt a file transfer, restore the connection and use <strong>Send file</strong> again if the transfer reports that it needs a retry.</li>
         </ol>
       </details>
@@ -146,7 +146,7 @@
 
     <footer>
       <p id="version"></p>
-      <p>Use synthetic data in the demo. Messages, files and audio are exchanged between peers. The demo has no analytics or recording.</p>
+      <p>Use synthetic data in the demo. Messages, files and audio are exchanged between peers. Sound pairing briefly records locally. The demo has no analytics.</p>
     </footer>
   </main>
   <script type="module" src="/src/main.ts"></script>

@@ -71,9 +71,10 @@ export class Transfers {
     assertActive(this.signal)
     assertCallback(accept)
     if (this.accept) throw new NetworkError('busy', 'A transfer receiver already exists')
-    this.accept = accept
+    const registration: OfferHandler = offer => accept(offer)
+    this.accept = registration
     return () => {
-      if (this.accept === accept) this.accept = undefined
+      if (this.accept === registration) this.accept = undefined
     }
   }
 

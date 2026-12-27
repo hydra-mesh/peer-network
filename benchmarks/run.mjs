@@ -1,5 +1,5 @@
 // Short, same-host load profile. stdout is JSON so raw runs can be kept and compared.
-import {chromium} from 'playwright'
+import {chromium, expect} from '@playwright/test'
 import {startTestSite} from '../tests/test-site.mjs'
 import assert from 'node:assert/strict'
 import {readFile,readdir} from 'node:fs/promises'
@@ -92,7 +92,12 @@ try {
     const before = await Promise.all(sessions.map(snapshot))
     // Simultaneous media negotiation in both directions.
     await Promise.all(pages.map((p,i) => p.evaluate(id => networkTest.sendTrack(id), ids[1-i])))
-    await Promise.all(pages.map(p => p.waitForFunction(async () => (await networkTest.inboundAudio()).received > 2)))
+    const initialPackets = await Promise.all(pages.map(async p => {
+      // Playwright waitForFunction can accept the Promise itself as truthy.
+      const packets = () => p.evaluate(async () => (await networkTest.inboundAudio()).received)
+      await expect.poll(packets, {timeout: 15000}).toBeGreaterThan(2)
+      return packets()
+    }))
     const duration = await Promise.all(pages.map((p,i) => p.evaluate(async ({target,profile,mib}) => {
       const t = networkTest, times = [], tasks = []
       const observer = new PerformanceObserver(list => tasks.push(...list.getEntries().map(e => e.duration)))
@@ -131,7 +136,9 @@ try {
           }
         }
         const [fileMs] = await Promise.all([transfer,echo(),t.sendFrames(48)])
-        return {fileMs,times,tasks,lag}
+        const {queuedBytes} = await t.room.stats(target)
+        if (queuedBytes !== 0) throw Error('Application queue did not drain')
+        return {fileMs,times,tasks,lag,queuedBytes}
       } finally {
         clearInterval(probe)
         clearInterval(timer)
@@ -151,11 +158,12 @@ try {
           rtp:await networkTest.inboundAudio(), errors:networkTest.errors}
       })
       const {times,fileMs,tasks,lag} = duration[i]
+      assert.ok(received.rtp.received > initialPackets[i], 'Inbound RTP stopped')
       assert.equal(received.files, fileMs === null ? 0 : 1)
       assert.equal(received.gaps.length,47)
       assert.deepEqual(received.errors,[])
       const {TaskDuration,JSHeapUsedSize} = await snapshot(sessions[i])
-      result.push({profile,endpoint:i,fileMs,rpcMs:[.5,.95,.99].map(p=>percentile(times,p)),
+      result.push({profile,endpoint:i,fileMs,queuedBytes:duration[i].queuedBytes,rpcMs:[.5,.95,.99].map(p=>percentile(times,p)),
         lateFrames:[40,100,200].map(limit=>received.excess.filter(d=>d>limit).length),
         frameGapMs:[.5,.95,.99].map(p=>percentile(received.gaps,p)),rtp:received.rtp,
         system:processSummary(initial[i],final[i]),heapBytes:JSHeapUsedSize,
@@ -164,6 +172,7 @@ try {
     await Promise.all(pages.map(p=>p.evaluate(()=>networkTest.leave())))
     for (const [i,page] of pages.entries()) {
       await page.waitForFunction(()=>Object.values(networkTest.resources()).every(n=>!n))
+      assert.equal(await page.evaluate(()=>networkTest.receivers.filter(t=>t.readyState==='live').length),0)
       const gcStart = performance.now()
       await sessions[i].send('HeapProfiler.collectGarbage')
       result[result.length-2+i].forcedGcMs = performance.now()-gcStart

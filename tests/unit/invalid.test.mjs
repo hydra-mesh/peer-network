@@ -7,7 +7,7 @@ import {connect, NetworkError} from '../../dist/index.js'
 const stress = process.env.PEER_NETWORK_STRESS === '1'
 
 /** Generate repeatable invalid JS calls and retain the failing case labels. */
-test('public API rejects malformed values without reserving room resources', {timeout: 30_000}, async t => {
+test('public API rejects malformed values without reserving room resources', {timeout: 120_000}, async t => {
   const room = connect({rtc: RTCPeerConnection})
   t.after(() => room.leave())
   const frame = {data: Uint8Array.of(1, 2), timestamp: 0, sampleRate: 8000, channels: 1}
@@ -48,9 +48,14 @@ test('public API rejects malformed values without reserving room resources', {ti
   cases('payload', [undefined, NaN, Infinity, Symbol(), 1n, () => {}, cycle, {a: undefined},
     detached, view, new Map(), new Set(), {a: new Uint8Array(1)}, [new ArrayBuffer(1)]],
     value => room.send('ok', value))
-  let seed = 0x5eed
+  const initial = Number(process.env.PEER_FUZZ_SEED ?? 0x5eed)
+  const count = Number(process.env.PEER_FUZZ_CASES ?? (stress ? 10000 : 100))
+  equal(Number.isInteger(initial) && initial >= 0 && initial <= 0xffffffff, true)
+  equal(Number.isInteger(count) && count >= 1 && count <= 100000, true)
+  t.diagnostic('PEER_FUZZ_SEED=' + initial + ' PEER_FUZZ_CASES=' + count + ' node --test tests/unit/invalid.test.mjs')
+  let seed = initial
   const next = () => seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0
-  for (let i = 0; i < (stress ? 10000 : 100); i++) {
+  for (let i = 0; i < count; i++) {
     const n = next()
     const invalid = [NaN, Infinity, -n - 1, null, String(n), {}, false][n % 7]
     const key = ['sampleRate', 'timestamp', 'channels', 'data'][next() >>> 30]

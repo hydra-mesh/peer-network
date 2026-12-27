@@ -48,9 +48,10 @@ export class Transfers {
         assertCallback(accept);
         if (this.accept)
             throw new NetworkError('busy', 'A transfer receiver already exists');
-        this.accept = accept;
+        const registration = offer => accept(offer);
+        this.accept = registration;
         return () => {
-            if (this.accept === accept)
+            if (this.accept === registration)
                 this.accept = undefined;
         };
     }

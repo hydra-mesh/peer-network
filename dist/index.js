@@ -13,7 +13,7 @@ const validFrame = (data, timestamp, sampleRate, channels) => typeof timestamp =
     data.length > 0 && data.length <= maxAudioBytes && data.length % (2 * channels) === 0;
 class Listeners {
     onError;
-    listeners = new Set();
+    listeners = new Map();
     closed = false;
     constructor(onError) {
         this.onError = onError;
@@ -22,13 +22,18 @@ class Listeners {
         assertCallback(listener);
         if (this.closed)
             return () => { };
-        this.listeners.add(listener);
-        return () => this.listeners.delete(listener);
+        // Repeated subscriptions share a registration until it is removed.
+        const token = this.listeners.get(listener) ?? Symbol();
+        this.listeners.set(listener, token);
+        return () => {
+            if (this.listeners.get(listener) === token)
+                this.listeners.delete(listener);
+        };
     }
     emit(value) {
         // A listener that resubscribes must wait for the next event.
-        for (const listener of [...this.listeners]) {
-            if (!this.listeners.has(listener))
+        for (const [listener, token] of [...this.listeners]) {
+            if (this.listeners.get(listener) !== token)
                 continue;
             try {
                 void Promise.resolve(listener(value)).catch(this.onError);
@@ -53,6 +58,9 @@ function toSendError(error, signal) {
     return new NetworkError('disconnected', 'Send did not complete locally');
 }
 function toRequestError(error) {
+    // The buffer guard runs before the first channel.send. No bytes left this peer.
+    if (error instanceof NetworkError && error.code === 'busy')
+        return error;
     if (isRecord(error) && error.kind === 'rejected')
         return new NetworkError('rejected', 'Remote request rejected');
     return new NetworkError('indeterminate', 'Request completion is unknown. The remote handler may have run.');
@@ -232,9 +240,10 @@ class WebRtcRoom {
         if (this.requests.has(topic) || this.requests.size >= 128) {
             throw new NetworkError('busy', 'Request handler already registered or handler limit reached');
         }
-        this.requests.set(topic, handler);
+        const registration = (request) => handler(request);
+        this.requests.set(topic, registration);
         return () => {
-            if (this.requests.get(topic) === handler)
+            if (this.requests.get(topic) === registration)
                 this.requests.delete(topic);
         };
     }

@@ -128,7 +128,11 @@ export class Transport {
         const life = new AbortController();
         const drop = () => { if (this.links.get(id) === link)
             this.mesh.dropPeer(id); };
-        const audio = new AudioSession(connection, this.mesh.me < id, data => write(link, { kind: 'message', name: 'media' }, data), (stream, metadata) => this.stream?.(stream, { ...peer, metadata }), error => this.report(error));
+        const audio = new AudioSession(connection, this.mesh.me < id, data => write(link, { kind: 'message', name: 'media' }, data), (stream, metadata) => this.stream?.(stream, { ...peer, metadata }), error => {
+            // An outstanding offer cannot be replayed safely. Re-pair just this edge.
+            this.report(error);
+            drop();
+        });
         const link = { connection, channel, audio, life, pending: new Map(), ready: false, timer: setTimeout(drop, 10000) };
         this.links.set(id, link);
         const read = reader((header, data, size) => {

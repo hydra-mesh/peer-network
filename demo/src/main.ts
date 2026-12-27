@@ -690,6 +690,16 @@ function exportResults() {
   download(new Blob([JSON.stringify(report, null, 2)], { type: 'application/json' }), 'peer-network-results.json');
 }
 
+// The default submit button answers a new invitation and cancels our own.
+// Enter in the incoming field must apply a pending answer instead.
+incoming.addEventListener('keydown', event => {
+  if (event.key !== 'Enter' || event.isComposing || !inviteLink.value || answerVisible) return;
+  event.preventDefault();
+  void pair('finish');
+});
+inviteLink.addEventListener('keydown', event => {
+  if (event.key === 'Enter') event.preventDefault();
+});
 roomForm.addEventListener('submit', event => { event.preventDefault(); void pair('join'); });
 buttons.create.addEventListener('click', () => void pair('create'));
 element('finish').addEventListener('click', () => void pair('finish'));

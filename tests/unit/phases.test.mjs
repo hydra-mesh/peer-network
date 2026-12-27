@@ -165,3 +165,40 @@ test('blocked storage limits reads and late writes cannot publish after disconne
   await new Promise(resolve => setImmediate(resolve))
   deepEqual(events, [0, 'abort', 'late write'])
 })
+
+test('stream 8 GiB with real hashing and bounded staging', {
+  skip: process.env.PEER_NETWORK_FULL_STREAM !== '1', timeout: 600_000
+}, async t => {
+  const block = Buffer.alloc(chunkBytes)
+  const expected = Buffer.alloc(chunkBytes)
+  let written = 0, published = 0, peak = 0
+  const started = performance.now()
+  const {sender} = pair(t, () => ({
+    write(bytes, offset) {
+      equal(offset, written)
+      expected.fill(Math.floor(offset / chunkBytes) % 251)
+      expected.writeDoubleLE(offset)
+      equal(expected.equals(bytes), true)
+      written += bytes.length
+    },
+    close() { published++ }
+  }))
+  await sender.send({
+    name: 'full', size: limit,
+    async read(offset, length) {
+      equal(offset, written)
+      equal(length, chunkBytes)
+      if (offset % (32 * 1024 ** 2) === 0) {
+        await new Promise(resolve => setImmediate(resolve))
+        peak = Math.max(peak, process.memoryUsage.rss())
+        if (peak > 512 * 1024 ** 2) throw Error('Exceeded 512 MiB RSS')
+      }
+      block.fill(Math.floor(offset / chunkBytes) % 251)
+      block.writeDoubleLE(offset)
+      return block
+    }
+  }, {target})
+  equal(written, limit)
+  equal(published, 1)
+  t.diagnostic(JSON.stringify({written,peakRssBytes:peak,ms:performance.now()-started}))
+})

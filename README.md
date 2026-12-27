@@ -79,6 +79,10 @@ Replace `await joinRoom({roomId, secret, ...})` with `connect()` and the explici
 
 Catch `NetworkError` and branch on `code`. Invalid arguments such as `target: null`, detached buffers and non-function handlers fail with `invalid`. To broadcast, omit the target. Use binary payloads at the top level and plain JSON inside objects. A listener that throws or rejects reports `rejected` through `onError`. A subscription added inside a callback starts with the next event.
 
+An unsubscribe function belongs to its registration. Calling it after the same function has been registered again leaves the replacement intact. During event dispatch a new registration takes effect on the next event.
+
+Audio negotiation uses a ten-second deadline. If a browser cannot complete an offer or answer, the error listener receives a failure and the affected link closes to avoid applying delayed audio changes. Reconnect and publish the live track again. The caller still owns it.
+
 When the outgoing queue is full, `busy` means the operation was refused locally. Wait for in-flight work to finish before retrying. A remote handler failure can return `rejected`. A caller deadline limits waiting and leaves execution uncertain. The receiver starts its own timer when the handler begins, using the requested duration (default 10 seconds, maximum 60 seconds). Explicit cancellation after submission sends a best-effort notice. Handlers should observe their `signal` and use bounded I/O. Releasing a handler slot cannot undo side effects.
 
 A file reader must return exactly the requested number of bytes. Progress callbacks run after acknowledgement. If they return a promise, the sender waits for it within the transfer deadline. A throw or rejection interrupts the transfer with `transfer-interrupted`. Keep callbacks short and release caller-owned resources on failure. A cancelled write can still finish after a retry begins. Use separate staging per transfer ID and cancel pending storage operations in `abort`.
@@ -125,4 +129,4 @@ npm run test:consumer
 npm run demo:dev
 ```
 
-See [changing network conditions](tests/VARIABLE.md), the [poor-network benchmarks](tests/NETWORK.md), [stress tests and measurements](tests/STRESS.md) and [recovery tests and two-device checklist](tests/README.md) for reproduction commands and outcomes. The [implementation notes](docs/IMPLEMENTATION-NOTES.md) describe protocol behaviour and the verification matrix. The [benchmark report](docs/BENCHMARK-REPORT.md) contains comparative results and reproduction commands. To test on physical devices, open the Pages demo, follow its multi-device checklist and export the redacted results.
+See [stress qualification](docs/qualification.md), [changing network conditions](tests/VARIABLE.md), the [poor-network benchmarks](tests/NETWORK.md), [stress tests and measurements](tests/STRESS.md) and [recovery tests and two-device checklist](tests/README.md) for reproduction commands and outcomes. The [implementation notes](docs/IMPLEMENTATION-NOTES.md) describe protocol behaviour and the verification matrix. The [benchmark report](docs/BENCHMARK-REPORT.md) contains comparative results and reproduction commands. To test on physical devices, open the Pages demo, follow its multi-device checklist and export the redacted results.

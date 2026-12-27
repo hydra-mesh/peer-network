@@ -17,6 +17,8 @@ export declare class AudioSession {
     add(stream: MediaStream, metadata?: Json): void;
     remove(stream: MediaStream): void;
     private changed;
+    private watch;
+    private fail;
     private enqueue;
     private schedule;
     private describe;

@@ -48,13 +48,34 @@ export class AudioSession {
         this.dirty = true;
         if (this.coordinator)
             this.enqueue(() => this.schedule());
-        else
-            this.send({ op: 'request' });
+        else {
+            this.watch();
+            try {
+                this.send({ op: 'request' });
+            }
+            catch (error) {
+                this.fail(error);
+                throw error;
+            }
+        }
+    }
+    // A missing grant is just as terminal as a missing answer. A delayed
+    // description must never be applied after this turn has been abandoned.
+    watch() {
+        if (this.timer !== undefined)
+            return;
+        this.timer = setTimeout(() => this.fail(new NetworkError('timeout', 'Audio negotiation timed out')), 10000);
+    }
+    fail(error) {
+        if (this.closed)
+            return;
+        this.close();
+        this.error(error instanceof NetworkError ? error :
+            new NetworkError('disconnected', 'Audio negotiation failed', { cause: error }));
     }
     enqueue(run) {
         this.chain = this.chain.then(() => this.closed ? undefined : run()).catch(e => {
-            if (!this.closed)
-                this.error(e);
+            this.fail(e);
         });
         return this.chain;
     }
@@ -62,7 +83,7 @@ export class AudioSession {
         if (this.busy || (!this.dirty && !this.requested))
             return;
         this.busy = true;
-        this.timer = setTimeout(() => this.error(new NetworkError('timeout', 'Audio negotiation timed out')), 10000);
+        this.watch();
         if (this.requested) {
             this.requested = false;
             this.send({ op: 'grant' });
@@ -73,7 +94,10 @@ export class AudioSession {
     async describe(op) {
         if (op === 'offer')
             this.dirty = false;
-        await this.pc.setLocalDescription(op === 'offer' ? await this.pc.createOffer() : await this.pc.createAnswer());
+        const description = op === 'offer' ? await this.pc.createOffer() : await this.pc.createAnswer();
+        if (this.closed)
+            return;
+        await this.pc.setLocalDescription(description);
         const streams = {};
         for (const [stream, item] of this.sent)
             if (item.metadata !== undefined)
@@ -97,15 +121,23 @@ export class AudioSession {
                 data.sdp.split(/\r?\n/).some(line => line.startsWith('a=candidate:') && !/ typ host( |$)/.test(line))) {
                 throw new NetworkError('invalid', 'Invalid audio description');
             }
+            this.watch();
             this.remote = new Map(Object.entries(data.streams));
             await this.pc.setRemoteDescription({ type: op, sdp: data.sdp });
+            if (this.closed)
+                return;
             if (op === 'offer')
                 await this.describe('answer');
+            if (this.closed)
+                return;
+            clearTimeout(this.timer);
+            this.timer = undefined;
             if (this.coordinator) {
-                clearTimeout(this.timer);
                 this.busy = false;
                 await this.schedule();
             }
+            else if (this.dirty)
+                this.watch();
         });
     }
     close() {
