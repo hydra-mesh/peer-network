@@ -53,6 +53,8 @@ A Linux x64 runner with the same Playwright browsers and compatible system depen
 
 ```sh
 docker run --rm --shm-size=512m --memory=3g \
+  -e LIBGL_ALWAYS_SOFTWARE=1 -v /usr/share/glvnd:/usr/share/glvnd:ro -v /usr/share/drirc.d:/usr/share/drirc.d:ro \
+  -v /usr/libexec:/usr/libexec:ro -v /etc/fonts:/etc/fonts:ro -v /usr/share/gstreamer-1.0:/usr/share/gstreamer-1.0:ro \
   -e PLAYWRIGHT_BROWSERS_PATH=/pw -e PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS=1 \
   -v "$HOME/.cache/ms-playwright:/pw:ro" -v "$PWD:/app:ro" -w /app \
   -v /usr/lib/x86_64-linux-gnu:/usr/lib/x86_64-linux-gnu:ro \
@@ -62,4 +64,4 @@ docker run --rm --shm-size=512m --memory=3g \
   node tests/platform.mjs
 ```
 
-Each group uses separate browser processes inside one network namespace. The [network lab](network-lab.md) covers Chromium in two independent containers.
+All four groups passed across runs. WebKit additionally required the EGL vendor manifests and software rendering. On this host the absolute cache symlinks needed a read-only mount of /workspace/libs/usr/lib/x86_64-linux-gnu at the same path. Each group uses separate browser processes inside one network namespace. The [network lab](network-lab.md) covers Chromium in two independent containers.

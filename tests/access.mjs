@@ -23,13 +23,17 @@ try {
       await page.setViewportSize({width,height:760})
       const bad = await page.evaluate(rem => {
         document.documentElement.style.fontSize = rem+'px'
+        document.documentElement.style.letterSpacing = rem === 32 ? '.05em' : ''
         const elements = [...document.querySelectorAll('html,section,form,label,button,li,details')]
         return elements.filter(el => el.clientWidth && el.scrollWidth > el.clientWidth + 1)
-          .map(el => el.id || el.className || el.tagName)
+          .map(el => [el.id || el.className || el.tagName,el.clientWidth,el.scrollWidth])
       },rem)
       if (bad.length) errors.push({state,width,rem,bad})
     }
-    await page.evaluate(()=>document.documentElement.style.removeProperty('font-size'))
+    await page.evaluate(()=>{
+      document.documentElement.style.removeProperty('font-size')
+      document.documentElement.style.removeProperty('letter-spacing')
+    })
     if (process.env.PEER_NETWORK_TOOLS) {
       const load = createRequire(resolve(process.env.PEER_NETWORK_TOOLS,'package.json'))
       await page.addScriptTag({path:load.resolve('axe-core/axe.min.js')})

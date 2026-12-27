@@ -12,7 +12,7 @@
 * { box-sizing: border-box; }
 body { margin: 0; }
 [hidden] { display: none !important; }
-main { width: min(1120px, calc(100% - 2rem)); margin: 0 auto; padding: 2.5rem 0 1.5rem; }
+main { overflow-wrap: anywhere; width: min(1120px, calc(100% - 2rem)); margin: 0 auto; padding: 2.5rem 0 1.5rem; }
 h1, h2, p { margin: 0; }
 h1 { font-size: clamp(2.25rem, 5vw, 3.75rem); line-height: 1.06; letter-spacing: -.05em; }
 h2 { font-size: 1.25rem; letter-spacing: -.02em; }

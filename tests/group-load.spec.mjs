@@ -132,8 +132,16 @@ for (const size of sizes) {
     // The remaining users stop their sources before publishing to the new group.
     await each(stay, ({page}) => page.evaluate(() => window.networkTest.stopTrack()));
     await poll(() => each(stay, ({page}) => page.evaluate(() =>
-      window.networkTest.receivers.every(track => track.readyState === 'ended' || track.muted))))
-      .toEqual(stay.map(() => true));
+      window.networkTest.receivers.filter(track => track.readyState !== 'ended' && !track.muted).map(track => {
+        const links = Object.values(window.networkTest.room.transport.getPeers());
+        const owner = links.find(link => link.connection.getReceivers().some(r => r.track === track));
+        if (!owner) return {state: 'departed'};
+        const pc = owner.connection;
+        const transceiver = pc.getTransceivers().find(t => t.receiver.track === track);
+        return {state:pc.signalingState, direction:transceiver.currentDirection, busy:owner.audio.busy,
+          dirty:owner.audio.dirty, errors:window.networkTest.errors.map(e=>e.code)};
+      }))))
+      .toEqual(stay.map(() => []));
     await each(stay, ({page}) => page.evaluate(() => window.networkTest.resetRound()));
     const returnMs = await joinWave(nodes, depart);
     console.log('CHURN', JSON.stringify({size, joinMs, leaveMs, returnMs}));
