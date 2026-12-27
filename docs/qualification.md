@@ -60,3 +60,31 @@ In a four-browser run, one of two survivors still reported a live unmuted receiv
 The first 1 GiB browser trial was terminated by the harness at 240 seconds. The diagnostic version reports verified receiver offsets every 30 seconds. It allows up to 600 seconds for the entire browser test, leaving the library's per-operation timeouts unchanged. Plain indexed loops generate and check the same deterministic byte sequence with fewer callback invocations. Compare completion time against the original budget separately. No production transport speedup is implied.
 
 The repeat verified the 1 GiB file in 164.94 seconds (6.21 MiB/s). It completed inside the original four-minute test budget. The simulated re-entry run passed 1,000 cycles. The stress workflow repeats that simulation. Neither figure counts as physical Wi-Fi qualification.
+
+## Agreed production acceptance criteria
+
+These are release targets. Passing a container benchmark alone does not establish support.
+
+| Scope | Required evidence |
+| --- | --- |
+| 8 participants | Full functionality at once, including fresh pairing, introductions, all-to-all messaging, RPC, verified transfers, simultaneous audio, departure and re-entry |
+| 12 participants | Scale exercise with per-peer counts, convergence and failures reported separately |
+| 1,000 recovery cycles | Verify fresh traffic after every return. Distinguish simulated, browser and physical cycles |
+| Integrity and cleanup | No lost acknowledged data, no stale connections after departure or shutdown |
+| Normal home Wi-Fi | RPC round trip p95 strictly below 100 ms and acoustic end-to-end delay p95 strictly below 200 ms |
+
+Use three distinct home networks, three independent ten-minute sessions on each and at least 1,000 observations of each measured quantity per profile per network. Report each network separately. Keep ordinary foreground use apart from induced loss, Wi-Fi interruptions and CPU stress. For the normal profile, use the same local access point, no client isolation, no deliberate impairment and the supported workload. Record actual load, band, distance and ambient noise. Repeat pairing after assets have loaded with the internet uplink disconnected. Mark missing profiles as untested.
+
+Measure RPC from submission to verified reply on the originating device. Record timeout and failure counts alongside successful samples. For audible delay, capture the source impulse and the remote speaker in the same recording with a common clock, distinguish their channels, record placement and sample rate and measure corresponding onset differences. Avoid feedback and count unmatched signals. PCM arrival gaps and RTC packet counters cannot substitute for speaker output. Use nearest rank (sorted sample number ceil(0.95 × n)). Retain raw durations without peer identities or room recordings. Never pool networks to hide an outlier.
+
+Follow the [device procedure](../tests/README.md#physical-devices--untested) with each pairing method. For every run, record the commit, session, profile, access point, uplink, participant count, device models, OS and browser builds, RPC and acoustic sample counts, p95 values, failures, confirmed bytes, observed peer lists and active receivers before, during and after interruption. Note whether new pairing was necessary and whether sound stopped after removal. Keep simulation and physical reports separate.
+
+## Delayed audio removal
+
+```sh
+PEER_NETWORK_DELAY_STOP=1 PEER_NETWORK_GROUP_CYCLES=6 PEER_NETWORK_GROUP_LOAD=4 npm run test:browser -- tests/group-load.spec.mjs
+```
+
+This is also part of the manual stress workflow. Two members leave. The two remaining browsers delay traffic by 100 or 25 ms before stopping their live tracks together. One main thread stalls for 150 ms in four of six cycles. Restore the normal path during removal. Inspect the event order, transceiver directions, sender tracks and negotiation state. Require muted or ended receivers and no increase in inbound audio packets for 300 ms before rejoining and verifying traffic. The first six delayed cycles yielded 12 mute events and 12 track removals with no later unmute observed. The earlier 25-second failure did not recur in those or 13 ordinary cycles.
+
+The demo had a separate reproducible issue. If the sender stopped sharing without leaving, the receiver kept the player and its stream attached. The built demo test now checks three publish/stop cycles on the same connection. Remote track removal or end releases the player. A temporary mute alone does not. This UI fix does not explain the earlier WebRTC receiver observation.

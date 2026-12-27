@@ -70,7 +70,17 @@ test('built demo joins from a fragment, sends data and exports redacted results'
     await expect(b.locator('#tone')).toBeEnabled({timeout: 30_000})
     await b.locator('#tone').click()
     await expect(a.locator('#audio-list audio')).toHaveCount(1, {timeout: 15_000})
-    await b.locator('#stop-audio').click()
+    for (let cycle=0; cycle<3; cycle++) {
+      if (cycle) await b.locator('#tone').click()
+      const player = a.locator('#audio-list audio')
+      await expect(player).toHaveCount(1, {timeout: 15_000})
+      const previous = await player.elementHandle()
+      await b.locator('#stop-audio').click()
+      await expect(player).toHaveCount(0, {timeout: 15_000})
+      expect(await previous.evaluate(el => el.srcObject === null && el.paused)).toBe(true)
+      await previous.dispose()
+      await expect(a.locator('#peers li')).toHaveCount(1)
+    }
   } finally {
     await browser.close()
     await site.close()

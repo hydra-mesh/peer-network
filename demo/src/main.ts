@@ -90,7 +90,7 @@ let stopAudio: (() => void) | undefined;
 let audioStarting = false;
 const labels = new Map<string, string>();
 const metrics = new Map<string, PeerMetrics>();
-const remoteAudio = new Map<string, HTMLLIElement>();
+const remoteAudio = new Map<string, () => void>();
 const pcmTracks = new Map<string, { timestamp: number; arrival: number; deviations: number[] }>();
 const unsubscriptions: (() => void)[] = [];
 
@@ -243,10 +243,28 @@ function addRemoteAudio(id: string, stream: MediaStream) {
   heading.textContent = `${peerLabel(id)} audio`;
   heading.append(player);
   item.append(heading);
-  remoteAudio.get(id)?.remove();
-  remoteAudio.set(id, item);
+  remoteAudio.get(id)?.();
+  const controller = new AbortController();
+  const dispose = () => {
+    controller.abort();
+    player.pause();
+    player.srcObject = null;
+    item.remove();
+    if (remoteAudio.get(id) === dispose) remoteAudio.delete(id);
+    if (!remoteAudio.size && !stopAudio) status(audioStatus, 'Incoming audio stopped.');
+  };
+  remoteAudio.set(id, dispose);
+  // A transient mute can recover. Only a removed or ended track retires the player.
+  const checkTracks = () => {
+    if (!stream.getAudioTracks().some(track => track.readyState === 'live')) dispose();
+  };
+  stream.addEventListener('removetrack', checkTracks, { signal: controller.signal });
+  for (const track of stream.getAudioTracks()) {
+    track.addEventListener('ended', checkTracks, { signal: controller.signal });
+  }
   audioList.append(item);
   status(audioStatus, 'Incoming audio. Press Play if playback does not start.');
+  checkTracks();
 }
 
 function addPcmMetric(id: string, timestamp: number) {
@@ -290,8 +308,7 @@ function subscribe(current: Room) {
       if (type === 'left') {
         pcmTracks.delete(peer.peerId);
         if (!current.peers.length) stopAudio?.();
-        remoteAudio.get(peer.peerId)?.remove();
-        remoteAudio.delete(peer.peerId);
+        remoteAudio.get(peer.peerId)?.();
       }
       if (type === 'joined' || type === 'reconnected') {
         void refreshStats(peer.peerId);
@@ -418,8 +435,7 @@ async function disconnect() {
   messages.replaceChildren();
   received.hidden = true;
   savedFile = undefined;
-  audioList.replaceChildren();
-  remoteAudio.clear();
+  for (const dispose of remoteAudio.values()) dispose();
   pcmTracks.clear();
   receiving = false;
   receiveProgress.hidden = true;

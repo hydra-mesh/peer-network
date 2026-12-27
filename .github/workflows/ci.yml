@@ -77,6 +77,9 @@ jobs:
       - run: npm run test:browser
         env:
           PEER_NETWORK_LOOPBACK_ICE: '1'
+          PEER_NETWORK_GROUP_LOAD: ${{ inputs.stress && '4' || '' }}
+          PEER_NETWORK_GROUP_CYCLES: '6'
+          PEER_NETWORK_DELAY_STOP: '1'
           PEER_NETWORK_TUNING: ${{ inputs.stress && '1' || '0' }}
           PEER_NETWORK_RESUME: ${{ inputs.stress && '1' || '0' }}
           PEER_NETWORK_VARIABLE: ${{ inputs.stress && 'delay,loss' || '' }}

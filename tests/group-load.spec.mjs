@@ -116,36 +116,119 @@ async function traffic(nodes, round) {
   }));
 }
 
+// A track can mute briefly while a negotiation is still in progress. Inspect
+// the whole session and require quiet RTP before discarding the old references.
+async function stopped({page}) {
+  return page.evaluate(async () => {
+    const t = window.networkTest;
+    const peers = Object.values(t.room.transport.getPeers());
+    const snapshot = () => {
+      const active = [];
+      for (const {connection: pc, audio} of peers) {
+        const directions = pc.getTransceivers().map(x => x.currentDirection);
+        if (pc.signalingState !== 'stable' || audio.busy || audio.dirty || audio.requested ||
+            directions.some(d => d && d !== 'inactive' && d !== 'stopped') ||
+            pc.getSenders().some(s => s.track)) {
+          active.push({state: pc.signalingState, directions, busy: audio.busy,
+            dirty: audio.dirty, requested: audio.requested});
+        }
+      }
+      for (const track of t.receivers) {
+        if (track.readyState === 'ended' || track.muted) continue;
+        const owner = peers.find(({connection}) => connection.getReceivers().some(r => r.track === track));
+        active.push({state: owner?.connection.signalingState ?? 'departed',
+          attached: t.streams.some(({stream}) => stream.getAudioTracks().includes(track))});
+      }
+      return active;
+    };
+    const pending = snapshot();
+    if (pending.length) return pending;
+    const before = await t.inboundAudio();
+    await new Promise(resolve => setTimeout(resolve, 300));
+    const after = await t.inboundAudio();
+    return after.received > before.received ? [{packets: after.received - before.received}] : snapshot();
+  });
+}
+
+// Leave media in flight while the two endpoint event loops process removal
+// at different speeds. Capture unmute events even if they occur between polls.
+async function delayedStop(stay, cycle) {
+  const lag = cycle % 2 ? 100 : 25;
+  const stall = cycle % 3 ? 150 : 0;
+  const sessions = await each(stay, async ({page}) => {
+    const session = await page.context().newCDPSession(page);
+    await session.send('Network.enable');
+    return session;
+  });
+  const latency = ms => each(sessions, session => session.send('Network.emulateNetworkConditionsByRule', {
+    matchedNetworkConditions: [{urlPattern: '', latency: ms, downloadThroughput: -1, uploadThroughput: -1}],
+  }));
+  try {
+    await latency(lag);
+    await each(stay, ({page}) => page.evaluate(async () => {
+      const t = window.networkTest;
+      t.removalEvents = [];
+      t.observers = new AbortController();
+      const record = e => t.removalEvents.push({type: e.type, ms: Math.round(performance.now())});
+      for (const track of t.receivers) {
+        for (const event of ['mute','unmute','ended'])
+          track.addEventListener(event, record, {signal: t.observers.signal});
+      }
+      for (const {stream} of t.streams)
+        stream.addEventListener('removetrack', record, {signal: t.observers.signal});
+      const before = await t.inboundAudio();
+      await new Promise(resolve => setTimeout(resolve, 600));
+      if ((await t.inboundAudio()).received <= before.received) throw Error('No live RTP before stop');
+    }));
+    const stopping = each(stay, ({page}, i) => page.evaluate(async delay => {
+      const t = window.networkTest;
+      t.removalEvents.push({type: 'stop', ms: Math.round(performance.now())});
+      const done = t.stopTrack();
+      const until = performance.now() + delay;
+      while (performance.now() < until) { /* Controlled main-thread stall. */ }
+      await done;
+    }, i === cycle % stay.length ? stall : 0));
+    // Shorten the path for the following in-band negotiation.
+    await Promise.all([stopping, latency(0)]);
+    await poll(() => each(stay, stopped)).toEqual(stay.map(() => []));
+  } finally {
+    const events = await each(stay, ({page}) => page.evaluate(() => {
+      window.networkTest.observers?.abort();
+      return window.networkTest.removalEvents;
+    }));
+    console.log('REMOVAL', JSON.stringify({cycle, lag, stall, events}));
+    await each(sessions, session => session.detach());
+  }
+}
+
 for (const size of sizes) {
   if (![4, 6, 8].includes(size)) throw Error('Expected group sizes 4, 6 or 8');
   test(`all-to-all media, verified files and half-group churn with ${size} Chromium processes`, async () => {
     test.skip(!process.env.PEER_NETWORK_GROUP_LOAD, 'Set PEER_NETWORK_GROUP_LOAD=4,8');
-    test.setTimeout(180000);
     const nodes = await Promise.all(Array.from({length: size}, () => open()));
     const stay = nodes.slice(0, size / 2), depart = nodes.slice(size / 2);
+    const cycles = Number(process.env.PEER_NETWORK_GROUP_CYCLES ?? 1);
+    if (!Number.isInteger(cycles) || cycles < 1 || cycles > 12) throw Error('Expected 1 to 12 cycles');
+    test.setTimeout(180000 * cycles);
     const joinMs = await joinWave(nodes, nodes);
     await traffic(nodes, 1);
-    const start = now();
-    await leaveWave(depart);
-    await converged(stay);
-    const leaveMs = Math.round(now() - start);
-    // The remaining users stop their sources before publishing to the new group.
-    await each(stay, ({page}) => page.evaluate(() => window.networkTest.stopTrack()));
-    await poll(() => each(stay, ({page}) => page.evaluate(() =>
-      window.networkTest.receivers.filter(track => track.readyState !== 'ended' && !track.muted).map(track => {
-        const links = Object.values(window.networkTest.room.transport.getPeers());
-        const owner = links.find(link => link.connection.getReceivers().some(r => r.track === track));
-        if (!owner) return {state: 'departed'};
-        const pc = owner.connection;
-        const transceiver = pc.getTransceivers().find(t => t.receiver.track === track);
-        return {state:pc.signalingState, direction:transceiver.currentDirection, busy:owner.audio.busy,
-          dirty:owner.audio.dirty, errors:window.networkTest.errors.map(e=>e.code)};
-      }))))
-      .toEqual(stay.map(() => []));
-    await each(stay, ({page}) => page.evaluate(() => window.networkTest.resetRound()));
-    const returnMs = await joinWave(nodes, depart);
-    console.log('CHURN', JSON.stringify({size, joinMs, leaveMs, returnMs}));
-    await traffic(nodes, 2);
+    for (let cycle = 1; cycle <= cycles; cycle++) {
+      const start = now();
+      await leaveWave(depart);
+      await converged(stay);
+      const leaveMs = Math.round(now() - start);
+      if (process.env.PEER_NETWORK_DELAY_STOP === '1') await delayedStop(stay, cycle);
+      else {
+        await each(stay, ({page}) => page.evaluate(() => window.networkTest.stopTrack()));
+        await poll(() => each(stay, stopped)).toEqual(stay.map(() => []));
+      }
+      await converged(stay);
+      for (const {page} of stay) expect(await page.evaluate(() => window.networkTest.errors)).toEqual([]);
+      await each(stay, ({page}) => page.evaluate(() => window.networkTest.resetRound()));
+      const returnMs = await joinWave(nodes, depart);
+      console.log('CHURN', JSON.stringify({size, cycle, joinMs, leaveMs, returnMs}));
+      await traffic(nodes, cycle + 1);
+    }
     await leaveWave(nodes);
   });
 }
