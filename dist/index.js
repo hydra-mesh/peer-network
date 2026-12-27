@@ -252,6 +252,15 @@ class WebRtcRoom {
             throw new NetworkError('closed', 'Room is closed');
         return AbortSignal.any([this.lifetime.signal, AbortSignal.timeout(timeoutMs), ...(signal ? [signal] : [])]);
     }
+    // Action.send writes synchronously. Action.request owns the response timer
+    // and combines this signal with the link lifetime. Avoid a second deadline
+    // and its pending browser task on each message, PCM frame and RPC.
+    deliverySignal(signal) {
+        const lifetime = this.lifetime.signal;
+        if (lifetime.aborted)
+            throw new NetworkError('closed', 'Room is closed');
+        return signal ? AbortSignal.any([lifetime, signal]) : lifetime;
+    }
     target(target) {
         if (this.lifetime.signal.aborted)
             throw new NetworkError('closed', 'Room is closed');
@@ -288,7 +297,7 @@ class WebRtcRoom {
         const target = this.target(options.target);
         const size = expectSize(data);
         await this.queue(size, async () => {
-            const signal = this.signal(options.signal);
+            const signal = this.deliverySignal(options.signal);
             assertActive(signal);
             try {
                 await this.messagesAction.send(data, { target, signal, metadata: { topic } });
@@ -309,7 +318,7 @@ class WebRtcRoom {
         this.target(target);
         return this.queue(expectSize(data), async () => {
             const expires = performance.now() + timeoutMs;
-            const signal = this.signal(options.signal, timeoutMs);
+            const signal = this.deliverySignal(options.signal);
             assertActive(signal);
             const cancelId = options.signal ? crypto.randomUUID() : undefined;
             const metadata = { topic, timeoutMs };
@@ -351,7 +360,7 @@ class WebRtcRoom {
         }
         const target = this.target(options.target);
         await this.queue(data.byteLength, async () => {
-            const signal = this.signal(options.signal, 1000);
+            const signal = this.deliverySignal(options.signal);
             assertActive(signal);
             try {
                 await this.audio.send(data, { target, signal, metadata: { timestamp, sampleRate, channels } });
